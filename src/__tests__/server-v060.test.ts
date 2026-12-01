@@ -216,3 +216,76 @@ describe('rate limits', () => {
     expect(JSON.parse(blocked.text).error).toBe('Daily limit reached. Upgrade for more.');
   });
 });
+
+describe('quick replies (server)', () => {
+  const ask = sse([
+    { type: 'message_start', message: { usage: { input_tokens: 10, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Window or aisle?' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'q1', name: 'offer_quick_replies', input: {} } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"options":["Window","Aisle"]}' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } },
+  ]);
+
+  it('offers the built-in tool and sends the buttons without a card or a second call', async () => {
+    const w = world([ask]);
+    const { chunks } = await post({ ...base(w.fetch), quickReplies: true }, { messages: [user] });
+    expect(w.providerBodies).toHaveLength(1);
+    expect(w.providerBodies[0].tools.map((t: any) => t.name)).toEqual(['offer_quick_replies']);
+    expect(chunks).toContainEqual({ type: 'quick-replies', replies: ['Window', 'Aisle'] });
+    expect(chunks.some((c) => c.type === 'tool-call-start')).toBe(false);
+    expect(textOf(chunks)).toBe('Window or aisle?');
+  });
+
+  it('is not offered unless turned on', async () => {
+    const w = world([claudeText('Hi')]);
+    await post(base(w.fetch), { messages: [user] });
+    expect(w.providerBodies[0].tools).toBeUndefined();
+  });
+});
+
+describe('feedback (server)', () => {
+  it('passes ratings from the app to onFeedback', async () => {
+    const got: unknown[] = [];
+    const w = world([]);
+    const { res } = await post(
+      { ...base(w.fetch), onFeedback: (f) => void got.push(f) },
+      { feedback: { messageId: 'a1', rating: 'down', reason: 'Too long', text: 'Goa is…', model: 'claude-test', extra: 'ignored' } },
+    );
+    expect(res.status).toBe(204);
+    expect(got).toEqual([{ messageId: 'a1', rating: 'down', reason: 'Too long', text: 'Goa is…', model: 'claude-test' }]);
+    expect(w.providerBodies).toHaveLength(0);
+  });
+
+  it('rejects bad feedback, and answers 404 when it is not enabled', async () => {
+    const w = world([]);
+    expect((await post({ ...base(w.fetch), onFeedback: () => {} }, { feedback: { messageId: 'a1', rating: 'meh' } })).res.status).toBe(400);
+    expect((await post(base(w.fetch), { feedback: { messageId: 'a1', rating: 'up' } })).res.status).toBe(404);
+  });
+
+  it('still requires authorization', async () => {
+    const onFeedback = vi.fn();
+    const { res } = await post({ ...base(world([]).fetch), onFeedback, authorize: () => false }, { feedback: { messageId: 'a1', rating: 'up' } });
+    expect(res.status).toBe(401);
+    expect(onFeedback).not.toHaveBeenCalled();
+  });
+});
+
+describe('prompt caching (server)', () => {
+  it('asks Claude to cache and reports cache writes and reads', async () => {
+    const reports: UsageReport[] = [];
+    const w = world([
+      sse([
+        { type: 'message_start', message: { usage: { input_tokens: 5, cache_creation_input_tokens: 1200, cache_read_input_tokens: 3000, output_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hi' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+      ]),
+    ]);
+    await post({ ...base(w.fetch), onUsage: (u) => void reports.push(u) }, { messages: [user] });
+    expect(w.providerBodies[0].cache_control).toEqual({ type: 'ephemeral' });
+    expect(reports[0]).toMatchObject({ inputTokens: 4205, outputTokens: 4, cachedInputTokens: 3000, cacheWriteTokens: 1200 });
+  });
+});

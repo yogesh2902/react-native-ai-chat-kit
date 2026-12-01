@@ -35,6 +35,12 @@ export type ProviderConfig = {
    * Pass an object to tune it, e.g. `{ maxUses: 3 }` or `{ toolType: 'web_search_20250305' }` for older Claude models.
    */
   webSearch?: boolean | { maxUses?: number; toolType?: string };
+  /**
+   * Claude: cache the conversation so far (system prompt, tools, earlier messages), so each follow-up
+   * reply reads it from the cache at a fraction of the price. OpenAI and Gemini cache automatically.
+   * Default true.
+   */
+  promptCaching?: boolean;
 };
 
 /** A file sent to the model as base64. Text documents should be inlined into `content` instead. */
@@ -212,6 +218,8 @@ export function buildProviderRequest(
         ),
       };
       (body.messages as unknown[]).push(...continuation);
+      // Automatic prompt caching: the cache point moves forward with the conversation.
+      if (config.promptCaching !== false) body.cache_control = { type: 'ephemeral' };
       if (system) body.system = system;
       if (config.temperature !== undefined) body.temperature = config.temperature;
       if (config.reasoning) {

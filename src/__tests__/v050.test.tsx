@@ -242,7 +242,10 @@ describe('language packs', () => {
         if (typeof value === 'function') {
           const text = String((value as (...a: unknown[]) => unknown)(2, 3));
           expect(text.length, `${code}.${key}`).toBeGreaterThan(0);
-        } else if (Array.isArray(value)) expect(value, `${code}.${key}`).toHaveLength(12);
+        } else if (Array.isArray(value)) {
+          expect(value, `${code}.${key}`).toHaveLength(key === 'months' ? 12 : (defaultLabels[key] as string[]).length);
+          for (const item of value) expect(String(item).trim().length, `${code}.${key}`).toBeGreaterThan(0);
+        }
         else expect(String(value).trim().length, `${code}.${key}`).toBeGreaterThan(0);
       }
       if (code !== 'en') expect(pack.emptyTitle, code).not.toBe(defaultLabels.emptyTitle);

@@ -52,6 +52,12 @@ export type ChatLabels = {
   stopped: string;
   errorFallback: string;
   suggestionsHint: string;
+  /** Screen-reader name of the quick-reply buttons. */
+  answerOptions: string;
+  /** Heading of the sheet that asks why a reply was rated down. */
+  whatWentWrong: string;
+  /** Reasons offered when a reply is rated down (see `feedbackReasons`). */
+  feedbackReasons: string[];
   thinking: string;
   messageOptions: string;
   deleteMessage: string;
@@ -208,6 +214,9 @@ export const defaultLabels: ChatLabels = {
   stopped: 'Stopped',
   errorFallback: 'Something went wrong.',
   suggestionsHint: 'Suggested follow-ups',
+  answerOptions: 'Answer options',
+  whatWentWrong: 'What went wrong?',
+  feedbackReasons: ['Not accurate', 'Not helpful', 'Too long', 'Unsafe or offensive', 'Something else'],
   thinking: 'Thinking…',
   messageOptions: 'Message options',
   deleteMessage: 'Delete message',

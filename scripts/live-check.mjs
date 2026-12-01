@@ -24,6 +24,7 @@ const PROVIDERS = [
 const color = (c, s) => (process.stdout.isTTY ? `\x1b[${c}m${s}\x1b[0m` : s);
 const pass = (s) => console.log(`  ${color(32, '✓')} ${s}`);
 const fail = (s) => console.log(`  ${color(31, '✗')} ${s}`);
+const info = (s) => console.log(`  ${color(33, '•')} ${s}`);
 
 async function ask(handler, messages) {
   const res = await handler(
@@ -52,6 +53,7 @@ async function check({ provider, key, model }) {
     system: 'You are a travel assistant. Use the tools when they help. Keep answers to one or two sentences.',
     onUsage: (u) => usage.push(u),
     sendUsage: true,
+    quickReplies: true,
     tools: {
       get_weather: defineTool({
         description: 'Get the current weather for a city.',
@@ -112,11 +114,28 @@ async function check({ provider, key, model }) {
     return `${holds[0]} → ${JSON.stringify(second.text.trim().slice(0, 60))}`;
   });
 
+  // Whether the model offers buttons is its choice, so this one is informational.
+  try {
+    const { chunks } = await ask(handler, [
+      { role: 'user', content: 'Ask me whether I want a window or an aisle seat, and offer both as quick replies.' },
+    ]);
+    const replies = chunks.find((c) => c.type === 'quick-replies');
+    if (replies) pass(`quick replies: ${JSON.stringify(replies.replies)}`);
+    else info('quick replies: the model asked in text instead (fine, it decides)');
+  } catch (e) {
+    ok = false;
+    fail(`quick replies: ${e instanceof Error ? e.message : e}`);
+  }
+
   await step('usage', async () => {
     if (!usage.length) throw new Error('onUsage was never called');
     const last = usage.at(-1);
     if (!(last.inputTokens > 0 && last.outputTokens > 0)) throw new Error(JSON.stringify(last));
-    return `${usage.length} replies reported, last: ${last.inputTokens} in / ${last.outputTokens} out over ${last.steps} step(s)`;
+    const cache = usage.reduce((a, u) => ({ read: a.read + (u.cachedInputTokens ?? 0), write: a.write + (u.cacheWriteTokens ?? 0) }), { read: 0, write: 0 });
+    return (
+      `${usage.length} replies reported, last: ${last.inputTokens} in / ${last.outputTokens} out over ${last.steps} step(s)` +
+      (cache.read || cache.write ? `; cache ${cache.read} read / ${cache.write} written` : '')
+    );
   });
 
   return ok;

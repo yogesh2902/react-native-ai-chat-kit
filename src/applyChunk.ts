@@ -129,6 +129,14 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
       const suggestions = chunk.suggestions.map((s) => s.trim()).filter(Boolean).slice(0, 6);
       return suggestions.length ? { ...message, suggestions } : message;
     }
+    case 'quick-replies': {
+      const seen = new Set<string>();
+      const replies = chunk.replies
+        .map((r) => (typeof r === 'string' ? r.trim() : ''))
+        .filter((r) => r && !seen.has(r) && (seen.add(r), true))
+        .slice(0, 6);
+      return replies.length ? { ...message, quickReplies: replies } : message;
+    }
     case 'usage':
       return { ...message, usage: chunk.usage };
     case 'finish':

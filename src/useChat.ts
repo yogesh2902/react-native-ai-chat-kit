@@ -75,8 +75,11 @@ export type UseChatResult = {
   retry: () => void;
   clear: () => void;
   setMessages: (messages: ChatMessage[]) => void;
-  /** Save a thumbs up/down on an assistant reply (`null` clears it). Kept with the message, so chat history keeps it too. */
-  rateMessage: (id: string, rating: 'up' | 'down' | null) => void;
+  /**
+   * Save a thumbs up/down on an assistant reply (`null` clears it), with an optional reason.
+   * Kept with the message, so chat history keeps it too.
+   */
+  rateMessage: (id: string, rating: 'up' | 'down' | null, reason?: string) => void;
   /**
    * Replace a user message with new text and get a fresh reply. Everything
    * after that message is dropped (like editing in ChatGPT); its attachments are kept.
@@ -125,7 +128,9 @@ const snapshot = (m: ChatMessage): MessageVersion => ({
   status: m.status,
   error: m.error,
   rating: m.rating,
+  ratingReason: m.ratingReason,
   suggestions: m.suggestions,
+  quickReplies: m.quickReplies,
   sources: m.sources,
   model: m.model,
 });
@@ -365,7 +370,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
         const current = m.versionIndex ?? m.versions.length;
         const target = all[index];
         if (!target || index === current) return m;
-        const { rating: _r, suggestions: _s, sources: _src, error: _e, model: _m, ...base } = m;
+        const { rating: _r, ratingReason: _rr, suggestions: _s, quickReplies: _q, sources: _src, error: _e, model: _m, ...base } = m;
         return {
           ...base,
           ...target,
@@ -473,15 +478,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
   }, []);
 
   const rateMessage = useCallback(
-    (id: string, rating: 'up' | 'down' | null) => {
+    (id: string, rating: 'up' | 'down' | null, reason?: string) => {
       updateMessage(id, (m) => {
         if (m.role !== 'assistant') return m;
-        if (rating === null) {
-          if (m.rating === undefined) return m;
-          const { rating: _old, ...rest } = m;
-          return rest;
-        }
-        return m.rating === rating ? m : { ...m, rating };
+        const { rating: _old, ratingReason: _oldReason, ...rest } = m;
+        if (rating === null) return m.rating === undefined ? m : rest;
+        if (m.rating === rating && m.ratingReason === reason) return m;
+        return { ...rest, rating, ...(reason ? { ratingReason: reason } : {}) };
       });
     },
     [updateMessage],

@@ -34,6 +34,7 @@ export function createUsageMeter(provider: ProviderName) {
         const input = num(u.input_tokens);
         if (input !== undefined) set('inputTokens', input + (cacheRead ?? 0) + (cacheWrite ?? 0));
         if (cacheRead !== undefined) set('cachedInputTokens', cacheRead);
+        if (cacheWrite !== undefined) set('cacheWriteTokens', cacheWrite);
         set('outputTokens', num(u.output_tokens));
       } else if (provider === 'gemini') {
         const u = obj.usageMetadata;
@@ -66,6 +67,8 @@ export function addUsage(a: ChatUsage | undefined, b: ChatUsage | undefined): Ch
   const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
   const out: ChatUsage = { inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens };
   const cached = sum(a.cachedInputTokens, b.cachedInputTokens);
+  const written = sum(a.cacheWriteTokens, b.cacheWriteTokens);
+  if (written !== undefined) out.cacheWriteTokens = written;
   const reasoning = sum(a.reasoningTokens, b.reasoningTokens);
   if (cached !== undefined) out.cachedInputTokens = cached;
   if (reasoning !== undefined) out.reasoningTokens = reasoning;

@@ -77,6 +77,10 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 🎨 **Your own tool cards**: render a tool's result as a real component (a weather card, a list of flights) with `toolRenderers`.
 - 🔌 **MCP tools**: plug remote MCP servers into the built-in server; their tools work like your own, approvals included.
 - 📊 **Usage and limits**: token counts per reply (`onUsage`) and per-user rate limits on the server.
+- 🔘 **Quick replies**: the AI offers answers as buttons ("Window or aisle?"); one tap answers.
+- 🗣️ **Read aloud as it streams**: speech starts at the first sentence, in voice mode and with `autoSpeak`.
+- 💸 **Prompt caching**: the server caches the conversation with Claude, so long chats cost much less.
+- 👎 **Feedback to your server**: thumbs up/down with a reason ("Too long", "Not accurate"…) sent to your backend.
 - 📊 Tables, lists, task lists, quotes, headings, links.
 - ⏹️ **Stop & Retry**, error states, "scroll to latest" button.
 - 💬 **Starter suggestions** for empty chats, and **follow-up chips** under replies.
@@ -232,6 +236,21 @@ createChatHandler({
 - Tools the server doesn't mark read-only (`annotations.readOnlyHint`) ask the user first. Override with `needsApproval: true | false | ['tool_name'] | (name, args) => boolean`.
 - `tools: ['search', 'get_item']` offers only some of a server's tools; `prefix` avoids name clashes between servers. Your own `tools` win on a clash.
 - The tool list is cached for 5 minutes (`cacheMs`). A server that's down is skipped and logged, so the chat keeps working.
+
+#### Quick replies, prompt caching and feedback
+
+```ts
+createChatHandler({
+  // …
+  quickReplies: true, // the model can offer answers as buttons; the app shows them
+  promptCaching: true, // default: Claude caches the conversation so far (OpenAI and Gemini do it automatically)
+  onFeedback: (feedback, request) => db.saveFeedback(feedback), // { messageId, rating, reason?, text?, model? }
+});
+```
+
+- **Quick replies** add a small built-in tool. When the model asks something with a few likely answers, it offers them and the reply ends; the app shows buttons, and the tapped one is sent as the user's answer. Your own backend can send them too: `data: {"type":"quick-replies","replies":["Window","Aisle"]}`.
+- **Prompt caching** sends Claude a cache marker that moves forward with the conversation, so each follow-up re-reads earlier turns at about a tenth of the price. `onUsage` shows `cachedInputTokens` and `cacheWriteTokens`. Set `promptCaching: false` (or `AI_PROMPT_CACHING=false`) to turn it off.
+- **Feedback** posted by the app's `createFeedbackSender` arrives at the same endpoint; `authorize` still applies. Without `onFeedback`, feedback requests get a 404.
 
 #### Usage and rate limits
 
@@ -562,6 +581,28 @@ function WeatherCard({ args, result, state, defaultCard, send }: ToolRendererPro
 
 Each renderer gets `args`, `result`, `state`, `error`, the `message`, `respond(approved)` for tools waiting for approval (build your own Approve / Deny), `send(text)` to send a message as the user (e.g. when they tap an option), and `defaultCard`. Return `undefined` to use the built-in card. It works with any transport: the server, your own backend, or the mock (try "What's the weather in Goa?").
 
+## Quick replies, read-aloud while streaming, feedback (0.6)
+
+```tsx
+import { createFeedbackSender } from 'react-native-ai-chat-kit';
+
+<ChatView
+  {...chat}
+  // Quick replies show automatically when the reply has them (quickReplies={false} to hide).
+  speech={createExpoSpeech(Speech)}
+  autoSpeak // read every new reply aloud as it streams
+  onFeedback={createFeedbackSender({ url: 'https://your-app.com/api/chat' })}
+  feedbackReasons // after 👎, ask why: Not accurate, Not helpful, Too long…
+/>
+```
+
+| Feature | Turn on / off | Notes |
+| --- | --- | --- |
+| **Quick replies** | `quickReplies` (default `true`) | Buttons under the latest reply; tapping one sends it. Afterwards only the chosen answer stays, marked ✓. Try "Find me a hotel" in the demo. |
+| **Read aloud as it streams** | `autoSpeak` (default `false`) | Speaking starts at the first finished sentence instead of after the whole reply; code blocks are skipped. Voice mode now works the same way, so answers start much sooner. The 🔊 button stops it. With `createExpoSpeech`, sentences follow each other without gaps. |
+| **Feedback reasons** | `feedbackReasons` (`true`, your own list, or `false`) | After 👎 a sheet asks why. The reason is passed to `onFeedback(message, rating, reason)` and saved as `message.ratingReason`. Closing the sheet sends the 👎 without a reason. Translated in all 9 languages. |
+| **Feedback to your server** | `createFeedbackSender({ url, headers })` | An `onFeedback` that posts `{ feedback: { messageId, rating, reason, text, model } }`. The server handler's `onFeedback` receives it. |
+
 ## Chat history (previous conversations)
 
 Swap `useChat` for `useChatSessions` and every conversation is saved automatically. Users can reopen any past chat and keep talking: new replies get that chat's full history as context.
@@ -657,6 +698,9 @@ Spread `useChat()` into it, plus:
 | `allowContinue`, `continueReply` | Continue a reply that was cut off |
 | `pageSize` | Messages rendered at first in long chats; older ones load on scroll |
 | `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` |
+| `quickReplies` | Show answer buttons the AI offers (default `true`) |
+| `autoSpeak` | Read new replies aloud as they stream (with `speech`) |
+| `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) |
 | `renderMessage` | Render messages yourself |
 | `bottomInset`, `keyboardVerticalOffset` | Safe-area and header offsets |
 

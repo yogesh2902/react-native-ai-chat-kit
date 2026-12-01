@@ -89,6 +89,10 @@ export { texToUnicode } from './markdown/math';
 
 // Transports
 export { createStreamTransport, toSimpleMessages } from './transports/stream';
+export { createFeedbackSender } from './transports/feedback';
+export type { FeedbackSenderOptions } from './transports/feedback';
+export { createStreamingSpeaker } from './speech/streamingSpeaker';
+export type { StreamingSpeaker, StreamingSpeakerOptions } from './speech/streamingSpeaker';
 export type { StreamTransportOptions, SimpleMessage, SimpleAttachment, SimpleToolCall } from './transports/stream';
 export { createMockTransport, tokenize } from './transports/mock';
 export { createProviderTransport } from './transports/provider';

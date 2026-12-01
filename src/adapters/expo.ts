@@ -252,6 +252,10 @@ export function createExpoSpeech(Speech: ExpoSpeechModule, options: { language?:
       void Speech.stop();
       Speech.speak(text, { ...options, onDone, onStopped: onDone, onError: onDone });
     },
+    // expo-speech queues utterances on iOS and Android, so sentences follow each other without gaps.
+    enqueue(text, { onDone }) {
+      Speech.speak(text, { ...options, onDone, onStopped: onDone, onError: onDone });
+    },
     stop() {
       void Speech.stop();
     },

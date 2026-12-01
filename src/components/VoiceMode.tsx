@@ -5,6 +5,7 @@ import { toSpeakableText } from '../markdown/plainText';
 import { fontStyle, useChatTheme, withAlpha } from '../theme';
 import { getMessageText, type ChatMessage } from '../types';
 import { useReducedMotion } from './animations';
+import { createStreamingSpeaker, type StreamingSpeaker } from '../speech/streamingSpeaker';
 import type { SpeechRecognizer, TextToSpeech } from './customization';
 
 export type VoiceModeState = 'listening' | 'thinking' | 'speaking' | 'paused';
@@ -90,23 +91,34 @@ export function VoiceMode({ visible, onClose, voice, speech, send, messages, isS
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
-  // When the reply is finished, read it aloud, then listen again.
+  // Read the reply aloud while it streams (sentence by sentence), then listen again.
+  const speakerRef = useRef<StreamingSpeaker | null>(null);
+  const stopSpeaker = () => {
+    speakerRef.current?.stop();
+    speakerRef.current = null;
+  };
   useEffect(() => {
-    if (stateRef.current !== 'thinking' || waitingFor.current === null || isStreaming) return;
+    const s = stateRef.current;
+    if ((s !== 'thinking' && s !== 'speaking') || waitingFor.current === null || messages.length <= waitingFor.current) return;
     const reply = [...messages].reverse().find((m) => m.role === 'assistant');
-    if (!reply || messages.length <= waitingFor.current || reply.status === 'streaming') return;
-    waitingFor.current = null;
-    const text = toSpeakableText(getMessageText(reply));
-    if (!text) {
-      void listenRef.current();
-      return;
+    if (!reply) return;
+    if (!speakerRef.current) {
+      const speaker = createStreamingSpeaker(speech, {
+        onStart: () => {
+          if (visibleRef.current && stateRef.current === 'thinking') setState('speaking');
+        },
+        onEnd: () => {
+          if (speakerRef.current !== speaker) return;
+          speakerRef.current = null;
+          waitingFor.current = null;
+          const now = stateRef.current;
+          if (visibleRef.current && (now === 'speaking' || now === 'thinking')) void listenRef.current();
+        },
+      });
+      speakerRef.current = speaker;
     }
-    setState('speaking');
-    speech.speak(text, {
-      onDone: () => {
-        if (visibleRef.current && stateRef.current === 'speaking') void listenRef.current();
-      },
-    });
+    speakerRef.current.push(getMessageText(reply));
+    if (reply.status !== 'streaming' && !isStreaming) speakerRef.current.finish();
   }, [messages, isStreaming, speech, setState]);
 
   // Start listening when opened; clean everything up when closed.
@@ -116,6 +128,8 @@ export function VoiceMode({ visible, onClose, voice, speech, send, messages, isS
     void listenRef.current();
     return () => {
       voice.abort?.();
+      speakerRef.current?.stop();
+      speakerRef.current = null;
       speech.stop();
       waitingFor.current = null;
       stateRef.current = 'paused';
@@ -125,11 +139,10 @@ export function VoiceMode({ visible, onClose, voice, speech, send, messages, isS
   const onOrbPress = () => {
     const s = stateRef.current;
     if (s === 'listening') void voice.stop(); // send what was said so far
-    else if (s === 'speaking') {
-      speech.stop();
-      void listen();
-    } else if (s === 'thinking') {
-      stop?.();
+    else if (s === 'speaking' || s === 'thinking') {
+      // Interrupt: stop talking (and writing, if the answer is still coming), then listen.
+      stopSpeaker();
+      if (isStreaming) stop?.();
       waitingFor.current = null;
       void listen();
     } else {

@@ -87,8 +87,14 @@ export type SpeechRecognizer = {
 
 /** Text-to-speech for the "Listen" button on replies. See createExpoSpeech. */
 export type TextToSpeech = {
+  /** Speak this text, replacing anything being spoken. */
   speak: (text: string, callbacks: { onDone: () => void }) => void;
   stop: () => void;
+  /**
+   * Optional: add text after whatever is being spoken (no gap between sentences when
+   * reading a reply as it streams). Without it, sentences are spoken one after another.
+   */
+  enqueue?: (text: string, callbacks: { onDone: () => void }) => void;
 };
 
 /** Functions that open pickers and return ready-to-send attachments. See createExpoAttachmentPickers. */

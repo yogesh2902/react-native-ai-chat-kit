@@ -31,6 +31,7 @@ import {
   getMessageText,
   isWebSpeechRecognitionAvailable,
   createStreamTransport,
+  createFeedbackSender,
   darkTheme,
   lightTheme,
   useChatSessions,
@@ -134,7 +135,7 @@ const welcome: WelcomeConfig = {
     { icon: '✈️', title: 'Plan a trip', description: 'Flights, then hold a seat', prompt: 'Plan a trip to Goa' },
     { icon: '🔎', title: 'Search the web', description: 'An answer with sources', prompt: 'Search the latest React Native news' },
     { icon: '🎨', title: 'Draw an image', description: 'A generated picture', prompt: 'Draw a sunset over a Goa beach' },
-    { icon: '🧮', title: 'Explain a formula', description: 'Math, rendered', prompt: 'Explain the quadratic formula' },
+    { icon: '🏨', title: 'Find a hotel', description: 'Answer with quick replies', prompt: 'Find me a hotel in Goa' },
     { icon: '🌤️', title: 'Check the weather', description: 'A custom tool card', prompt: "What's the weather in Goa?" },
     { icon: '📖', title: 'Write a story', description: 'Cut off, then Continue', prompt: 'Write a short story set in Goa' },
   ],
@@ -272,9 +273,18 @@ function Demo() {
   const branded = look === 'brand';
   const [language, setLanguage] = useState<ChatLanguage>('en');
   const [palette, setPalette] = useState<ChatPalette>('violet');
+  // /speak turns on reading replies aloud as they stream.
+  const [autoSpeak, setAutoSpeak] = useState(false);
 
   const transport = useMemo(
     () => (CHAT_URL ? createStreamTransport({ url: CHAT_URL }) : createMockTransport()),
+    [],
+  );
+  const feedbackSender = useMemo(
+    () =>
+      CHAT_URL
+        ? createFeedbackSender({ url: CHAT_URL })
+        : (message: ChatMessage, rating: 'up' | 'down' | null, reason?: string) => console.log('[feedback]', rating, reason ?? '', message.id),
     [],
   );
   const chat = useChatSessions({ transport, store, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
@@ -286,6 +296,7 @@ function Demo() {
       { name: 'new', icon: '🆕', description: 'Start a new chat', onRun: () => chat.newSession() },
       // Paging demo: a 120-message chat. Older messages load as you scroll up.
       { name: 'long', icon: '📜', description: 'Fill this chat with 120 messages', onRun: () => chat.setMessages(longChat(120)) },
+      { name: 'speak', icon: '🔊', description: 'Read replies aloud as they stream (on/off)', onRun: () => setAutoSpeak((on) => !on) },
     ],
     [chat.newSession, chat.setMessages],
   );
@@ -319,7 +330,10 @@ function Demo() {
         haptics={haptics}
         sounds={sounds}
         network={network}
-        onFeedback={(message, rating) => console.log('[feedback]', rating, message.id)}
+        // With a real server, 👍/👎 (and the reason) go to its onFeedback; in the demo they're logged.
+        onFeedback={feedbackSender}
+        feedbackReasons
+        autoSpeak={autoSpeak}
         suggestions={['What can you render?', 'Plan a trip to Goa', 'Show me the setup code']}
         onCopyCode={(code) => Clipboard.setStringAsync(code)}
         onCopyMessage={(text) => Clipboard.setStringAsync(text)}
