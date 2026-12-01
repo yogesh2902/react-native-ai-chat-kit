@@ -49,7 +49,9 @@ import type {
   SpeechRecognizer,
   StopButtonRenderProps,
   TextToSpeech,
+  ToolRenderers,
 } from './customization';
+import { ToolCallCard } from './ToolCallCard';
 import { MessageBubble } from './MessageBubble';
 import { useKeyboardInset } from './useKeyboardInset';
 
@@ -218,6 +220,11 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * `true` (default) uses the defaults; `false` shows plain code (no colors, no line numbers).
    */
   codeBlocks?: boolean | CodeBlockOptions;
+  /**
+   * Your own component per tool, keyed by tool name, e.g. `{ get_weather: WeatherCard }`.
+   * Gets the arguments, the result, Approve / Deny (`respond`), `send` and the default card.
+   */
+  toolRenderers?: ToolRenderers;
   /** `respondToTool` from useChat (spread in). Shows Approve / Deny on tools that need the user's OK. */
   respondToTool?: (toolCallId: string, approved: boolean) => void;
   /** Called when the user approves or denies a tool, e.g. for analytics. */
@@ -274,6 +281,7 @@ function ChatViewInner({
   styles: custom = {},
   renderAvatar,
   renderToolCall,
+  toolRenderers,
   renderTypingIndicator,
   renderSendButton,
   renderStopButton,
@@ -591,6 +599,29 @@ function ChatViewInner({
 
   const handleSuggestion = sendText;
 
+  // Per-tool components first, then renderToolCall, then the built-in card.
+  const toolCallRenderer = useMemo<MessageRenderers['renderToolCall']>(() => {
+    if (!toolRenderers) return renderToolCall;
+    return (part, message, respond) => {
+      const render = toolRenderers[part.name];
+      if (render) {
+        const out = render({
+          part,
+          args: part.args,
+          result: part.result,
+          state: part.state,
+          error: part.error,
+          message,
+          respond,
+          send: sendText,
+          defaultCard: <ToolCallCard part={part} onDecision={respond} />,
+        });
+        if (out !== undefined) return out;
+      }
+      return renderToolCall?.(part, message, respond);
+    };
+  }, [toolRenderers, renderToolCall, sendText]);
+
   const lastMessage = messages[messages.length - 1];
   const continuableId =
     allowContinue && continueReply && !isStreaming && lastMessage && canContinue(lastMessage) ? lastMessage.id : undefined;
@@ -723,7 +754,7 @@ function ChatViewInner({
           onCopyCode={onCopyCode}
           onLinkPress={onLinkPress}
           renderAvatar={renderAvatar}
-          renderToolCall={renderToolCall}
+          renderToolCall={toolCallRenderer}
           renderTypingIndicator={renderTypingIndicator}
           styles={custom}
           onSpeak={speech ? onSpeak : undefined}
@@ -767,7 +798,7 @@ function ChatViewInner({
       onCopyCode,
       onLinkPress,
       renderAvatar,
-      renderToolCall,
+      toolCallRenderer,
       renderTypingIndicator,
       custom,
       speech,

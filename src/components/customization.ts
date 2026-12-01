@@ -38,6 +38,30 @@ export type MessageRenderers = {
   renderTypingIndicator?: () => React.ReactNode;
 };
 
+/** What a tool renderer gets (see `toolRenderers` on ChatView). */
+export type ToolRendererProps<Args = any, Result = any> = {
+  part: ToolCallPart;
+  /** The arguments the model called the tool with. */
+  args: Args;
+  /** What the tool returned (once `state` is 'done'). */
+  result: Result | undefined;
+  state: ToolCallPart['state'];
+  error?: string;
+  message: ChatMessage;
+  /** For tools waiting for approval: call with true (Approve) or false (Deny). */
+  respond?: (approved: boolean) => void;
+  /** Send a message as the user, e.g. when they tap an option in your card. */
+  send: (text: string) => void;
+  /** The built-in card, e.g. to show while the tool is still running. */
+  defaultCard: React.ReactNode;
+};
+
+/**
+ * Your own component per tool, keyed by tool name: a weather card, a list of flights…
+ * Return `undefined` to use the built-in card.
+ */
+export type ToolRenderers = Record<string, (props: ToolRendererProps) => React.ReactNode | undefined>;
+
 export type SendButtonRenderProps = { onPress: () => void; disabled: boolean };
 export type StopButtonRenderProps = { onPress: () => void };
 

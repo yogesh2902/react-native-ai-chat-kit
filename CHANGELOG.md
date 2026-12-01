@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+
+Every new feature is optional.
+
+- **Your own tool cards**: `toolRenderers={{ get_weather: WeatherCard }}` renders a tool call with your component. Renderers get `args`, `result`, `state`, `error`, `message`, `respond` (Approve / Deny), `send` (send a message as the user) and the built-in `defaultCard`; return `undefined` to fall back. The demo transport has a weather tool with rich data to try it.
+- **MCP tools on the server**: `mcpServers: [{ url, headers, prefix, tools, needsApproval }]` connects to remote MCP servers over Streamable HTTP (JSON or SSE replies, sessions, paging) and offers their tools like your own. Tools not marked read-only ask the user first. Tool lists are cached; unreachable servers are skipped.
+- **Usage**: `onUsage` reports input, output, cached and reasoning tokens per reply, summed over tool steps, for OpenAI (now asks for `stream_options.include_usage`), Anthropic and Gemini. `sendUsage` also puts it on `message.usage` (new `usage` stream event).
+- **Rate limits**: `rateLimit: { max, windowMs, key, store, message }` answers HTTP 429 with a friendly message and `Retry-After`. In-memory by default; bring a shared store for serverless.
+- **`toModel`** on server tools: send the model a summary while the app's card gets the full result.
+- **Friendlier errors**: when a server answers with `{ "error": "…" }`, the app shows that message instead of the raw response.
+- **Live check**: `npm run live-check` runs a plain reply, a tool call, an approval round trip and usage reporting against the real OpenAI, Claude and Gemini APIs with your keys.
+- **Tests**: 193 in total, including a fake MCP server, usage across tool steps, rate limits and custom tool cards.
+
 ## 0.5.0
 
 Every new feature is optional, with its own switch.

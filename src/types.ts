@@ -153,6 +153,18 @@ export type ChatMessage = {
   model?: string;
   /** Assistant messages: why the reply ended. 'length' means it was cut off by the token limit. */
   finishReason?: FinishReason;
+  /** Assistant messages: tokens used, when the server sends them (`sendUsage`). */
+  usage?: ChatUsage;
+};
+
+/** Tokens a reply used (summed over every model call it took). */
+export type ChatUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  /** Input tokens served from the provider's prompt cache. */
+  cachedInputTokens?: number;
+  /** Output tokens spent on reasoning (included in outputTokens). */
+  reasoningTokens?: number;
 };
 
 /** Why a reply ended. 'length': cut off by the token limit; 'tool-calls': paused for tools. */
@@ -184,6 +196,8 @@ export type ChatChunk =
   | { type: 'source'; source: ChatSource }
   /** Why the reply ended. Send 'length' when it was cut off, so the app can offer Continue. */
   | { type: 'finish'; reason: FinishReason }
+  /** Tokens the reply used. */
+  | { type: 'usage'; usage: ChatUsage }
   | { type: 'error'; message: string };
 
 export type TransportRequest = {

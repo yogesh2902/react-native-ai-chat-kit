@@ -144,8 +144,18 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
     xhr.onprogress = readNew;
     xhr.onload = () => {
       if (xhr.status >= 400) {
-        const detail = (xhr.responseText ?? '').slice(0, 300);
-        queue.fail(new Error(`Request failed (${xhr.status})${detail ? `: ${detail}` : ''}`));
+        const raw = xhr.responseText ?? '';
+        // The server's own message (e.g. a rate limit) reads better than the raw response.
+        let message: string | undefined;
+        try {
+          const parsed = JSON.parse(raw);
+          const error = parsed?.error;
+          message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : undefined;
+        } catch {
+          /* not JSON */
+        }
+        const detail = raw.slice(0, 300);
+        queue.fail(new Error(message ?? `Request failed (${xhr.status})${detail ? `: ${detail}` : ''}`));
         return;
       }
       readNew();

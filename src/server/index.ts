@@ -20,8 +20,25 @@ import {
 } from '../providers';
 import { createSSEDecoder } from '../transports/parsers';
 import type { ChatChunk } from '../types';
+import type { ChatUsage } from '../types';
+import { loadMcpTools, type McpServerConfig } from './mcp';
 import { signResumeState, verifyResumeToken, type ResumeState } from './resume';
 import { createTurnCollector, toolResultTurns, type ToolCallRequest, type ToolOutput } from './turns';
+import { addUsage, checkRateLimit, createUsageMeter, type RateLimitOptions } from './usage';
+
+export { loadMcpTools, resetMcpCache } from './mcp';
+export type { McpServerConfig } from './mcp';
+export { createMemoryRateLimitStore } from './usage';
+export type { RateLimitOptions, RateLimitStore } from './usage';
+export type { ChatUsage };
+
+/** What `onUsage` gets after each reply. */
+export type UsageReport = ChatUsage & {
+  provider: ProviderName;
+  model: string;
+  /** Model calls this reply took (more than one when tools ran). */
+  steps: number;
+};
 
 export type { ProviderAttachment, ProviderConfig, ProviderMessage, ProviderName };
 export { buildProviderRequest, PROVIDERS };
@@ -59,6 +76,11 @@ export type ChatTool<Args = any> = {
   label?: string | ((args: Args) => string);
   /** The question on the approval card, e.g. 'Hold 1 seat on Akasa QP 1129 for ₹3,980?'. */
   approvalMessage?: string | ((args: Args) => string);
+  /**
+   * What the model gets back, if it should differ from what the app's card gets.
+   * E.g. return full forecast data for a rich card in the app, and a one-line summary for the model.
+   */
+  toModel?: (output: any, args: Args) => unknown;
 };
 
 /** Typed helper for declaring a tool: `defineTool<{ city: string }>({ … })`. */
@@ -95,6 +117,17 @@ export type ChatHandlerOptions = ProviderConfig & {
   tools?: Record<string, ChatTool>;
   /** Most model calls in one reply when using tools (each round of tool calls is a step). Default 8. */
   maxSteps?: number;
+  /**
+   * Remote MCP servers (Streamable HTTP) whose tools the model can use, like your own `tools`.
+   * Tools not marked read-only ask the user first. Your own `tools` win on a name clash.
+   */
+  mcpServers?: McpServerConfig[];
+  /** Called after every reply with the tokens it used, e.g. to log costs or enforce budgets. */
+  onUsage?: (usage: UsageReport, request: Request) => void | Promise<void>;
+  /** Also send the usage to the app (it lands on `message.usage`). Default false. */
+  sendUsage?: boolean;
+  /** Limit replies per user (or per IP) and time window. Over the limit → HTTP 429 with a friendly message. */
+  rateLimit?: RateLimitOptions;
   /**
    * Secret that signs paused replies waiting for approval. Defaults to one derived from `apiKey`,
    * so rotating the key (or changing this) invalidates approvals still waiting.
@@ -234,10 +267,23 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     if (config.transformMessages) messages = await config.transformMessages(messages, request);
     if (!messages.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
 
+    // Continuing a reply paused for approval doesn't count as a new reply.
+    if (config.rateLimit && !resuming) {
+      const limited = await checkRateLimit(config.rateLimit, request);
+      if (limited) {
+        return new Response(JSON.stringify({ error: limited.message }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfter), ...cors },
+        });
+      }
+    }
+
     const requested = (body as Json | null)?.model;
     const model = typeof requested === 'string' && config.models?.includes(requested) ? requested : config.model;
-    if (config.tools && Object.keys(config.tools).length) {
-      return toolLoopResponse({ config: { ...config, model }, messages, request, resuming, cors });
+    let tools = config.tools;
+    if (config.mcpServers?.length) tools = { ...(await loadMcpTools(config.mcpServers, config.fetch ?? fetch)), ...(config.tools ?? {}) };
+    if (tools && Object.keys(tools).length) {
+      return toolLoopResponse({ config: { ...config, model, tools }, messages, request, resuming, cors });
     }
     const upstreamRequest = buildProviderRequest({ ...config, model }, messages);
     const doFetch = config.fetch ?? fetch;
@@ -271,9 +317,11 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     const parse = providerParser(config.provider);
     const decoder = createSSEDecoder();
     const textDecoder = new TextDecoder();
+    const meter = createUsageMeter(config.provider);
     const emit = (events: { event?: string; data: string }[], controller: TransformStreamDefaultController<Uint8Array>) => {
       for (const event of events) {
         if (event.data === '[DONE]') continue;
+        meter.push(event.data);
         for (const chunk of parse(event.data, event.event)) controller.enqueue(sse(chunk));
       }
     };
@@ -284,9 +332,10 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
         transform(bytes, controller) {
           emit(decoder.push(textDecoder.decode(bytes, { stream: true })), controller);
         },
-        flush(controller) {
+        async flush(controller) {
           emit(decoder.push(textDecoder.decode()), controller);
           emit(decoder.end(), controller);
+          await reportUsage(config, model, meter.result(), 1, request, (chunk) => controller.enqueue(sse(chunk)));
         },
       }),
     );
@@ -302,6 +351,25 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
       },
     });
   };
+}
+
+/** Call onUsage and, with sendUsage, tell the app. Errors in onUsage are logged, never shown to the user. */
+async function reportUsage(
+  config: ChatHandlerOptions,
+  model: string,
+  usage: ChatUsage | undefined,
+  steps: number,
+  request: Request,
+  send: (chunk: ChatChunk) => void,
+): Promise<void> {
+  if (!usage) return;
+  if (config.sendUsage) send({ type: 'usage', usage });
+  if (!config.onUsage) return;
+  try {
+    await config.onUsage({ ...usage, provider: config.provider, model, steps }, request);
+  } catch (e) {
+    console.error('[react-native-ai-chat-kit/server] onUsage failed:', e);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -362,7 +430,8 @@ function toolLoopResponse(input: {
         try {
           const output = await tool.execute(call.args as never, context(call.id));
           send({ type: 'tool-call-end', id: call.id, result: output });
-          return { ...base, output: output ?? null };
+          const forModel = tool.toModel ? tool.toModel(output, call.args as never) : output;
+          return { ...base, output: forModel ?? null };
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           console.error(`[react-native-ai-chat-kit/server] tool "${call.name}" failed:`, message);
@@ -371,6 +440,8 @@ function toolLoopResponse(input: {
         }
       };
 
+      let usage: ChatUsage | undefined;
+      let callsMade = 0;
       try {
         let turns: unknown[] = [];
         let steps = 0;
@@ -409,6 +480,7 @@ function toolLoopResponse(input: {
             ...(lastStep ? { toolChoice: 'none' as const } : {}),
           });
           steps++;
+          callsMade++;
           const upstream = await doFetch(upstreamRequest.url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...upstreamRequest.headers },
@@ -431,12 +503,14 @@ function toolLoopResponse(input: {
 
           // Stream this step to the app while rebuilding the assistant's turn.
           const collector = createTurnCollector(config.provider);
+          const meter = createUsageMeter(config.provider);
           const decoder = createSSEDecoder();
           const textDecoder = new TextDecoder();
           const handle = (events: { event?: string; data: string }[]) => {
             for (const event of events) {
               if (event.data === '[DONE]') continue;
               collector.push(event.data);
+              meter.push(event.data);
               for (const chunk of parse(event.data, event.event)) send(chunk);
             }
           };
@@ -448,6 +522,7 @@ function toolLoopResponse(input: {
           }
           handle(decoder.push(textDecoder.decode()));
           handle(decoder.end());
+          usage = addUsage(usage, meter.result());
 
           const { assistant, toolCalls } = collector.finish();
           if (!toolCalls.length || abort.signal.aborted) break;
@@ -491,6 +566,7 @@ function toolLoopResponse(input: {
         }
       } finally {
         request.signal?.removeEventListener('abort', onAbort);
+        if (callsMade) await reportUsage(config, config.model, usage, callsMade, request, send).catch(() => {});
         try {
           controller.close();
         } catch {

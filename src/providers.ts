@@ -177,6 +177,7 @@ export function buildProviderRequest(
         }));
         if (options.toolChoice) body.tool_choice = options.toolChoice;
       }
+      if (!custom) body.stream_options = { include_usage: true }; // token counts in the last event
       if (config.temperature !== undefined) body.temperature = config.temperature;
       if (typeof config.reasoning === 'string' && !custom) body.reasoning_effort = config.reasoning;
       if (config.webSearch) body.web_search_options = {};

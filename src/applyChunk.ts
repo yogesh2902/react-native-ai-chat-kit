@@ -129,6 +129,8 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
       const suggestions = chunk.suggestions.map((s) => s.trim()).filter(Boolean).slice(0, 6);
       return suggestions.length ? { ...message, suggestions } : message;
     }
+    case 'usage':
+      return { ...message, usage: chunk.usage };
     case 'finish':
       return message.finishReason === chunk.reason ? message : { ...message, finishReason: chunk.reason };
     case 'error':

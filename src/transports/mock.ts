@@ -245,7 +245,46 @@ function storyReply(): MockStep[] {
   return [{ text: STORY_START }, { finish: 'length' }];
 }
 
+/** Rich data for a custom card (see `toolRenderers`); the default card just shows Done. */
+const GOA_WEATHER = {
+  city: 'Goa',
+  condition: 'Sunny',
+  icon: '☀️',
+  temp: 31,
+  feelsLike: 35,
+  high: 33,
+  low: 26,
+  humidity: 68,
+  wind: 14,
+  forecast: [
+    { day: 'Sat', icon: '☀️', high: 32, low: 26 },
+    { day: 'Sun', icon: '⛅', high: 31, low: 25 },
+    { day: 'Mon', icon: '🌦️', high: 29, low: 25 },
+    { day: 'Tue', icon: '☀️', high: 32, low: 26 },
+    { day: 'Wed', icon: '☀️', high: 33, low: 27 },
+  ],
+};
+
+function weatherReply(): MockStep[] {
+  return [
+    {
+      tool: {
+        name: 'get_weather',
+        label: 'Checking the weather in Goa…',
+        args: { city: 'Goa' },
+        durationMs: 1300,
+        result: GOA_WEATHER,
+      },
+    },
+    { text: "It's **sunny and 31°C** in Goa right now, with a light breeze. Monday may bring a short shower, so plan the beach for the weekend. 🏖️" },
+    { suggestions: ['Plan a trip to Goa', 'What should I pack?'] },
+  ];
+}
+
 function reasoningFor(text: string): string {
+  if (/\bweather|forecast|temperature\b/.test(text)) {
+    return '**What they want**\nCurrent weather and the next few days.\n\n**Plan**\nCall get_weather, then summarize and suggest the best beach days.';
+  }
   if (/\b(hold|reserve)\b/.test(text)) {
     return '**Booking action**\nHolding a seat commits the user, so I must ask before doing it.\n\n**Plan**\nExplain the hold, then request approval for the hold_seat tool.';
   }
@@ -282,6 +321,7 @@ function defaultReply(messages: ChatMessage[]): MockStep[] {
       : [{ text: ' …and that is the rest of the answer.' }, { finish: 'stop' }];
   }
   if (/\b(story|essay)\b/.test(text)) return storyReply();
+  if (/\b(weather|forecast|temperature)\b/.test(text)) return weatherReply();
   if (/search|news|latest|web|sources?/.test(text)) return searchReply();
   if (/\b(hold|reserve)\b/.test(text)) return holdSeatReply();
   if (/\b(draw|image|picture|photo of|generate)\b/.test(text) && !/attach/.test(text)) return imageReply();

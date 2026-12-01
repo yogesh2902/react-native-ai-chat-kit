@@ -204,11 +204,15 @@ describe('createStreamTransport', () => {
     expect(chunks.map((c) => (c as { text: string }).text).join('')).toBe('Hello there');
   });
 
-  it('rejects with the status and body on HTTP errors', async () => {
+  it('rejects with the server message, or the status and body, on HTTP errors', async () => {
     vi.stubGlobal('XMLHttpRequest', FakeXHR);
-    FakeXHR.script = { status: 401, pieces: ['{"error":"bad key"}'] };
+    FakeXHR.script = { status: 429, pieces: ['{"error":"You\'ve reached the message limit. Try again in 5 minutes."}'] };
     await expect(collect(createStreamTransport({ url: 'x' })({ messages: [], signal: new AbortController().signal }))).rejects.toThrow(
-      'Request failed (401): {"error":"bad key"}',
+      /^You've reached the message limit\. Try again in 5 minutes\.$/,
+    );
+    FakeXHR.script = { status: 502, pieces: ['Bad gateway'] };
+    await expect(collect(createStreamTransport({ url: 'x' })({ messages: [], signal: new AbortController().signal }))).rejects.toThrow(
+      'Request failed (502): Bad gateway',
     );
   });
 
