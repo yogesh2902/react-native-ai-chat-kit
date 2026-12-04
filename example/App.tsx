@@ -55,6 +55,7 @@ import {
   type ToolRendererProps,
   type ToolRenderers,
 } from 'react-native-ai-chat-kit';
+import { WebFrame } from './WebFrame';
 
 // Set EXPO_PUBLIC_CHAT_URL to your backend to stream real responses.
 // Without it the demo uses a mock transport, so no API key is needed.
@@ -141,9 +142,15 @@ const welcome: WelcomeConfig = {
   ],
 };
 
+// Browsers without a share sheet copy the text instead. Closing the sheet isn't an error.
+async function shareText(message: string) {
+  if (Platform.OS === 'web' && !('share' in navigator)) await Clipboard.setStringAsync(message);
+  else await Share.share({ message }).catch(() => {});
+}
+
 // Extra message actions: Share shows under replies; Delete is in the long-press menu.
 const messageActions: MessageAction[] = [
-  { key: 'share', icon: '↗', label: 'Share', inline: true, onPress: (m) => void Share.share({ message: getMessageText(m) }) },
+  { key: 'share', icon: '↗', label: 'Share', inline: true, onPress: (m) => void shareText(getMessageText(m)) },
 ];
 
 // Model picker (above the input). The mock transport "thinks" first for models whose id mentions thinking.
@@ -257,7 +264,13 @@ const toolRenderers: ToolRenderers = { get_weather: (props) => <WeatherCard {...
 export default function App() {
   return (
     <SafeAreaProvider>
-      <Demo />
+      {Platform.OS === 'web' ? (
+        <WebFrame>
+          <Demo />
+        </WebFrame>
+      ) : (
+        <Demo />
+      )}
     </SafeAreaProvider>
   );
 }
@@ -412,7 +425,7 @@ function Demo() {
           onPin={(id, pinned) => void chat.pinSession(id, pinned)}
           onRename={(id, title) => void chat.renameSession(id, title)}
           onExport={async (id) => {
-            await Share.share({ message: await chat.exportSession(id) });
+            await shareText(await chat.exportSession(id));
           }}
           searchMessages={chat.searchSessions}
           onClearAll={() => void chat.clearSessions()}
