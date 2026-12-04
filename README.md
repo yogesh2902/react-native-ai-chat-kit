@@ -8,7 +8,7 @@
 
 Smooth streaming markdown, tool-call cards, chat history, stop/retry, dark mode, and a `useChat()` hook that works with **OpenAI, Anthropic (Claude), Google Gemini, the Vercel AI SDK, or your own backend**.
 
-<p align="center"><img src="https://raw.githubusercontent.com/yogesh2902/react-native-ai-chat-kit/main/docs/demo.gif" width="300" alt="Demo: a web search answer streams in with reasoning and source chips, then the assistant asks for approval before holding a flight seat"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/yogesh2902/react-native-ai-chat-kit/main/docs/demo.gif" width="480" alt="Demo of the example app: a server-side weather tool, Approve / Deny before holding a flight seat, Continue on a cut-off answer, switching between 9 languages, and scrolling a long chat"></p>
 
 <table>
   <tr>
@@ -74,6 +74,13 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 🌍 **9 languages built in**: English, Hindi, Arabic, Spanish, French, German, Portuguese, Japanese and Chinese, with one `language` prop.
 - ▶️ **Continue generating**: a reply cut off by the token limit, Stop or a dropped connection picks up where it left off.
 - 📜 **Fast long chats**: long conversations render the newest messages and load older ones as you scroll up.
+- 🎨 **Your own tool cards**: render a tool's result as a real component (a weather card, a list of flights) with `toolRenderers`.
+- 🔌 **MCP tools**: plug remote MCP servers into the built-in server; their tools work like your own, approvals included.
+- 📊 **Usage and limits**: token counts per reply (`onUsage`) and per-user rate limits on the server.
+- 🔘 **Quick replies**: the AI offers answers as buttons ("Window or aisle?"); one tap answers.
+- 🗣️ **Read aloud as it streams**: speech starts at the first sentence, in voice mode and with `autoSpeak`.
+- 💸 **Prompt caching**: the server caches the conversation with Claude, so long chats cost much less.
+- 👎 **Feedback to your server**: thumbs up/down with a reason ("Too long", "Not accurate"…) sent to your backend.
 - 📊 Tables, lists, task lists, quotes, headings, links.
 - ⏹️ **Stop & Retry**, error states, "scroll to latest" button.
 - 💬 **Starter suggestions** for empty chats, and **follow-up chips** under replies.
@@ -208,6 +215,57 @@ export const POST = createChatHandler({
 - Use `toolCallId` as an idempotency key for side effects, so a retried request can't book twice.
 - The signing key defaults to one derived from your API key; set `toolSecret` to choose your own.
 - Thinking blocks (Claude) and thought signatures (Gemini) are kept across tool steps, so reasoning models work too.
+- `toModel: (result) => …` gives the model a shorter version of a result (to save tokens) while the app's card still gets all of it.
+
+#### MCP servers
+
+Use the tools of any remote MCP server (Streamable HTTP) as if you'd written them:
+
+```ts
+createChatHandler({
+  provider: 'anthropic',
+  apiKey: process.env.ANTHROPIC_API_KEY!,
+  model: 'claude-sonnet-5-5',
+  mcpServers: [
+    { url: 'https://mcp.example.com/mcp', headers: { Authorization: `Bearer ${process.env.MCP_TOKEN}` }, prefix: 'travel' },
+  ],
+  tools: { /* your own tools, if any */ },
+});
+```
+
+- Tools the server doesn't mark read-only (`annotations.readOnlyHint`) ask the user first. Override with `needsApproval: true | false | ['tool_name'] | (name, args) => boolean`.
+- `tools: ['search', 'get_item']` offers only some of a server's tools; `prefix` avoids name clashes between servers. Your own `tools` win on a clash.
+- The tool list is cached for 5 minutes (`cacheMs`). A server that's down is skipped and logged, so the chat keeps working.
+
+#### Quick replies, prompt caching and feedback
+
+```ts
+createChatHandler({
+  // …
+  quickReplies: true, // the model can offer answers as buttons; the app shows them
+  promptCaching: true, // default: Claude caches the conversation so far (OpenAI and Gemini do it automatically)
+  onFeedback: (feedback, request) => db.saveFeedback(feedback), // { messageId, rating, reason?, text?, model? }
+});
+```
+
+- **Quick replies** add a small built-in tool. When the model asks something with a few likely answers, it offers them and the reply ends; the app shows buttons, and the tapped one is sent as the user's answer. Your own backend can send them too: `data: {"type":"quick-replies","replies":["Window","Aisle"]}`.
+- **Prompt caching** sends Claude a cache marker that moves forward with the conversation, so each follow-up re-reads earlier turns at about a tenth of the price. `onUsage` shows `cachedInputTokens` and `cacheWriteTokens`. Set `promptCaching: false` (or `AI_PROMPT_CACHING=false`) to turn it off.
+- **Feedback** posted by the app's `createFeedbackSender` arrives at the same endpoint; `authorize` still applies. Without `onFeedback`, feedback requests get a 404.
+
+#### Usage and rate limits
+
+```ts
+createChatHandler({
+  // …
+  onUsage: (usage, request) => db.log(userIdFrom(request), usage), // { inputTokens, outputTokens, cachedInputTokens?, reasoningTokens?, model, steps }
+  sendUsage: true, // also put it on message.usage in the app
+  rateLimit: { max: 50, windowMs: 24 * 60 * 60 * 1000, key: (request) => userIdFrom(request) },
+});
+```
+
+- Over the limit, the server answers HTTP 429 and the app shows the message: "You've reached the message limit. Try again in 3 hours." (or your own `message`).
+- The default store counts in memory, per server instance. On serverless platforms pass a shared `store` (Redis, KV, your database) with one method: `hit(key, windowMs)`.
+- Usage is summed over every model call in a reply (tool steps included). Continuing after an approval doesn't count as a new reply.
 
 ### Option C: your own backend
 
@@ -502,6 +560,49 @@ import * as FileSystem from 'expo-file-system/legacy';
 | **Continue generating** | `allowContinue` (default `true`) | A **▶ Continue** button appears under a reply that was cut off by the token limit, stopped, or interrupted by an error. The rest is added to the same message. `useChat({ continuePrompt })` changes the hidden instruction; `canContinue(message)` tells you when it applies. Works with every provider (the server and the parsers report why a reply ended as a `finish` event). |
 | **Fast long chats** | `pageSize` (default `40`, `false` to turn off) | Long conversations show the newest messages; older pages load as you scroll up (or tap *Show earlier messages*). The window is anchored, so new replies don't push away what you're reading. Tapping a quote of an older message loads it. |
 
+## Your own tool cards (0.6)
+
+Show a tool's result as a real component instead of the built-in "✓ Done" card. Map tool names to components:
+
+```tsx
+import type { ToolRendererProps } from 'react-native-ai-chat-kit';
+
+function WeatherCard({ args, result, state, defaultCard, send }: ToolRendererProps<{ city: string }, Weather>) {
+  if (state !== 'done' || !result) return defaultCard; // the built-in card while it runs
+  return (
+    <Pressable onPress={() => send(`Plan a beach day in ${args.city}`)}>
+      <Text>{result.temp}° · {result.condition}</Text>
+    </Pressable>
+  );
+}
+
+<ChatView {...chat} toolRenderers={{ get_weather: (props) => <WeatherCard {...props} /> }} />;
+```
+
+Each renderer gets `args`, `result`, `state`, `error`, the `message`, `respond(approved)` for tools waiting for approval (build your own Approve / Deny), `send(text)` to send a message as the user (e.g. when they tap an option), and `defaultCard`. Return `undefined` to use the built-in card. It works with any transport: the server, your own backend, or the mock (try "What's the weather in Goa?").
+
+## Quick replies, read-aloud while streaming, feedback (0.6)
+
+```tsx
+import { createFeedbackSender } from 'react-native-ai-chat-kit';
+
+<ChatView
+  {...chat}
+  // Quick replies show automatically when the reply has them (quickReplies={false} to hide).
+  speech={createExpoSpeech(Speech)}
+  autoSpeak // read every new reply aloud as it streams
+  onFeedback={createFeedbackSender({ url: 'https://your-app.com/api/chat' })}
+  feedbackReasons // after 👎, ask why: Not accurate, Not helpful, Too long…
+/>
+```
+
+| Feature | Turn on / off | Notes |
+| --- | --- | --- |
+| **Quick replies** | `quickReplies` (default `true`) | Buttons under the latest reply; tapping one sends it. Afterwards only the chosen answer stays, marked ✓. Try "Find me a hotel" in the demo. |
+| **Read aloud as it streams** | `autoSpeak` (default `false`) | Speaking starts at the first finished sentence instead of after the whole reply; code blocks are skipped. Voice mode now works the same way, so answers start much sooner. The 🔊 button stops it. With `createExpoSpeech`, sentences follow each other without gaps. |
+| **Feedback reasons** | `feedbackReasons` (`true`, your own list, or `false`) | After 👎 a sheet asks why. The reason is passed to `onFeedback(message, rating, reason)` and saved as `message.ratingReason`. Closing the sheet sends the 👎 without a reason. Translated in all 9 languages. |
+| **Feedback to your server** | `createFeedbackSender({ url, headers })` | An `onFeedback` that posts `{ feedback: { messageId, rating, reason, text, model } }`. The server handler's `onFeedback` receives it. |
+
 ## Chat history (previous conversations)
 
 Swap `useChat` for `useChatSessions` and every conversation is saved automatically. Users can reopen any past chat and keep talking: new replies get that chat's full history as context.
@@ -596,6 +697,10 @@ Spread `useChat()` into it, plus:
 | `voiceMode` | Hands-free voice conversation (with `voice` + `speech`) |
 | `allowContinue`, `continueReply` | Continue a reply that was cut off |
 | `pageSize` | Messages rendered at first in long chats; older ones load on scroll |
+| `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` |
+| `quickReplies` | Show answer buttons the AI offers (default `true`) |
+| `autoSpeak` | Read new replies aloud as they stream (with `speech`) |
+| `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) |
 | `renderMessage` | Render messages yourself |
 | `bottomInset`, `keyboardVerticalOffset` | Safe-area and header offsets |
 
@@ -642,6 +747,14 @@ npm test          # unit tests (markdown parser, SSE decoding, provider parsers,
 npm run typecheck
 npm run build     # emits lib/
 ```
+
+**Live check against the real APIs.** Runs a plain reply, a tool call, an approval round trip and usage reporting against each provider you have a key for (a handful of small requests each):
+
+```sh
+ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... npm run live-check
+```
+
+Set `ANTHROPIC_MODEL`, `OPENAI_MODEL` or `GEMINI_MODEL` to check other models.
 
 ## License
 

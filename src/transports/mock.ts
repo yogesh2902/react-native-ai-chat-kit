@@ -10,6 +10,8 @@ export type MockStep =
   | { image: { url: string; alt?: string; width?: number; height?: number } }
   /** Why the reply ended; 'length' shows the Continue button. */
   | { finish: FinishReason }
+  /** Answers offered as buttons (quick replies). */
+  | { quickReplies: string[] }
   | {
       tool: {
         name: string;
@@ -245,7 +247,73 @@ function storyReply(): MockStep[] {
   return [{ text: STORY_START }, { finish: 'length' }];
 }
 
+/** Rich data for a custom card (see `toolRenderers`); the default card just shows Done. */
+const GOA_WEATHER = {
+  city: 'Goa',
+  condition: 'Sunny',
+  icon: '☀️',
+  temp: 31,
+  feelsLike: 35,
+  high: 33,
+  low: 26,
+  humidity: 68,
+  wind: 14,
+  forecast: [
+    { day: 'Sat', icon: '☀️', high: 32, low: 26 },
+    { day: 'Sun', icon: '⛅', high: 31, low: 25 },
+    { day: 'Mon', icon: '🌦️', high: 29, low: 25 },
+    { day: 'Tue', icon: '☀️', high: 32, low: 26 },
+    { day: 'Wed', icon: '☀️', high: 33, low: 27 },
+  ],
+};
+
+function weatherReply(): MockStep[] {
+  return [
+    {
+      tool: {
+        name: 'get_weather',
+        label: 'Checking the weather in Goa…',
+        args: { city: 'Goa' },
+        durationMs: 1300,
+        result: GOA_WEATHER,
+      },
+    },
+    { text: "It's **sunny and 31°C** in Goa right now, with a light breeze. Monday may bring a short shower, so plan the beach for the weekend. 🏖️" },
+    { suggestions: ['Plan a trip to Goa', 'What should I pack?'] },
+  ];
+}
+
+function hotelQuestion(): MockStep[] {
+  return [
+    { text: 'Happy to help you find a stay in Goa! Which area suits you best?' },
+    { quickReplies: ['North Goa: beaches & nightlife', 'South Goa: quiet beaches', 'Panjim: old town & food'] },
+  ];
+}
+
+function hotelAnswer(area: string): MockStep[] {
+  const picks: Record<string, string> = {
+    north:
+      '**North Goa** it is! Three good picks near Baga and Anjuna:\n\n' +
+      '- **Casa Baga**: boutique, 5 min to the beach, ₹6,200/night\n' +
+      '- **The Hosteller Anjuna**: lively and social, ₹1,400/night\n' +
+      '- **W Goa**: luxury on Vagator cliffs, ₹18,500/night',
+    south:
+      '**South Goa** it is! Calm and green:\n\n' +
+      '- **Agonda Cottages**: right on the sand, ₹4,800/night\n' +
+      '- **The Leela Goa**: resort by the Sal river, ₹16,000/night\n' +
+      '- **Palolem Huts**: simple and cheap, ₹2,200/night',
+    panjim:
+      '**Panjim** it is! Stay in the Latin quarter:\n\n' +
+      '- **Panjim Inn**: 1880s heritage house, ₹5,400/night\n' +
+      '- **Casa Fontainhas**: colourful and quiet, ₹3,900/night',
+  };
+  return [{ text: picks[area] ?? picks.north! }, { text: '\n\nWhen do you want to check in?' }, { quickReplies: ['This weekend', 'Next Friday', 'Pick dates later'] }];
+}
+
 function reasoningFor(text: string): string {
+  if (/\bweather|forecast|temperature\b/.test(text)) {
+    return '**What they want**\nCurrent weather and the next few days.\n\n**Plan**\nCall get_weather, then summarize and suggest the best beach days.';
+  }
   if (/\b(hold|reserve)\b/.test(text)) {
     return '**Booking action**\nHolding a seat commits the user, so I must ask before doing it.\n\n**Plan**\nExplain the hold, then request approval for the hold_seat tool.';
   }
@@ -282,6 +350,14 @@ function defaultReply(messages: ChatMessage[]): MockStep[] {
       : [{ text: ' …and that is the rest of the answer.' }, { finish: 'stop' }];
   }
   if (/\b(story|essay)\b/.test(text)) return storyReply();
+  if (/\b(weather|forecast|temperature)\b/.test(text)) return weatherReply();
+  if (/^north goa/.test(text)) return hotelAnswer('north');
+  if (/^south goa/.test(text)) return hotelAnswer('south');
+  if (/^panjim/.test(text)) return hotelAnswer('panjim');
+  if (/^(this weekend|next friday|pick dates later)$/.test(text)) {
+    return [{ text: 'Noted! 🗓️ I\'ll keep those dates in mind. Want me to compare prices for these hotels?' }, { suggestions: ['Compare prices', 'Plan a trip to Goa'] }];
+  }
+  if (/\b(hotel|stay|hostel|room)s?\b/.test(text)) return hotelQuestion();
   if (/search|news|latest|web|sources?/.test(text)) return searchReply();
   if (/\b(hold|reserve)\b/.test(text)) return holdSeatReply();
   if (/\b(draw|image|picture|photo of|generate)\b/.test(text) && !/attach/.test(text)) return imageReply();
@@ -342,6 +418,8 @@ export function createMockTransport(options: MockTransportOptions = {}): ChatTra
         yield { type: 'suggestions', suggestions: step.suggestions };
       } else if ('sources' in step) {
         for (const source of step.sources) yield { type: 'source', source };
+      } else if ('quickReplies' in step) {
+        yield { type: 'quick-replies', replies: step.quickReplies };
       } else if ('finish' in step) {
         yield { type: 'finish', reason: step.finish };
       } else if ('image' in step) {

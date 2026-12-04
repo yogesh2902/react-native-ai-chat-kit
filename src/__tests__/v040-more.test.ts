@@ -223,8 +223,12 @@ describe('voice mode', () => {
 
     const reply: ChatMessage = { id: 'a', role: 'assistant', createdAt: 0, status: 'done', parts: [{ type: 'text', text: '**Sure!** Goa it is.' }] };
     await act(async () => r.update(React.createElement(VoiceMode, { ...props, messages: [user, reply] })));
-    expect(spoken).toBe('Sure! Goa it is.');
+    // Read sentence by sentence (0.6: speaking starts at the first sentence).
+    expect(spoken).toBe('Sure!');
     expect(textOf(r)).toContain('Speaking');
+    await act(async () => finishSpeaking());
+    expect(spoken).toBe('Goa it is.');
+    expect(voice.start).toHaveBeenCalledTimes(1);
 
     await act(async () => finishSpeaking());
     expect(voice.start).toHaveBeenCalledTimes(2); // listening again

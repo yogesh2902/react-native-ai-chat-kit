@@ -87,6 +87,14 @@ export const parseNative: StreamParser = (data) => {
         : [];
     case 'finish':
       return FINISH_REASONS.includes(obj.reason) ? [{ type: 'finish', reason: obj.reason }] : [];
+    case 'quick-replies':
+      return Array.isArray(obj.replies)
+        ? [{ type: 'quick-replies', replies: obj.replies.filter((x: unknown): x is string => typeof x === 'string') }]
+        : [];
+    case 'usage':
+      return obj.usage && typeof obj.usage.inputTokens === 'number' && typeof obj.usage.outputTokens === 'number'
+        ? [{ type: 'usage', usage: obj.usage }]
+        : [];
     case 'reasoning-delta':
       return typeof obj.text === 'string' ? [{ type: 'reasoning-delta', text: obj.text }] : [];
     case 'image':

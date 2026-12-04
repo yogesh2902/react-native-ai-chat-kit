@@ -49,7 +49,10 @@ import type {
   SpeechRecognizer,
   StopButtonRenderProps,
   TextToSpeech,
+  ToolRenderers,
 } from './customization';
+import { ToolCallCard } from './ToolCallCard';
+import { createStreamingSpeaker, type StreamingSpeaker } from '../speech/streamingSpeaker';
 import { MessageBubble } from './MessageBubble';
 import { useKeyboardInset } from './useKeyboardInset';
 
@@ -100,9 +103,14 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * Show 👍/👎 under replies and get called when the user rates one (`null` = rating removed).
    * With `useChat`/`useChatSessions` spread in, the rating is also saved on the message.
    */
-  onFeedback?: (message: ChatMessage, rating: 'up' | 'down' | null) => void;
+  onFeedback?: (message: ChatMessage, rating: 'up' | 'down' | null, reason?: string) => void;
+  /**
+   * After 👎, ask why ("Not accurate", "Too long"…). `true` uses the built-in reasons (translated with
+   * `language`), or pass your own. The reason goes to `onFeedback` and is saved on the message. Default false.
+   */
+  feedbackReasons?: boolean | string[];
   /** `rateMessage` from useChat (spread in automatically). */
-  rateMessage?: (id: string, rating: 'up' | 'down' | null) => void;
+  rateMessage?: (id: string, rating: 'up' | 'down' | null, reason?: string) => void;
   /** `editMessage` from useChat. When present, the latest user message gets an Edit action. Set `allowEdit={false}` to hide it. */
   editMessage?: (id: string, text: string, options?: { command?: { name: string; input: string } }) => void;
   allowEdit?: boolean;
@@ -132,6 +140,11 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * button next to the mic. Needs `voice` and `speech`. Default false.
    */
   voiceMode?: boolean;
+  /**
+   * Read each new reply aloud while it streams, starting at the first sentence (needs `speech`).
+   * The 🔊 button stops it. Default false.
+   */
+  autoSpeak?: boolean;
   /** Handle file taps yourself instead of the built-in preview. */
   onFilePress?: (file: FilePart) => void;
   /** Messages written while offline wait in the chat and send when the connection returns. Needs `network`. Default true. */
@@ -145,6 +158,11 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
   allowContinue?: boolean;
   /** `continueReply` from useChat (spread in). */
   continueReply?: () => void;
+  /**
+   * Show answers the AI offers for its question as buttons (quick replies); tapping one sends it.
+   * Comes from a `quick-replies` stream event, e.g. the server's `quickReplies` option. Default true.
+   */
+  quickReplies?: boolean;
   /**
    * Long chats render the newest messages first and load older ones as you scroll up,
    * this many at a time. Default 40. `false` renders every message.
@@ -218,6 +236,11 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * `true` (default) uses the defaults; `false` shows plain code (no colors, no line numbers).
    */
   codeBlocks?: boolean | CodeBlockOptions;
+  /**
+   * Your own component per tool, keyed by tool name, e.g. `{ get_weather: WeatherCard }`.
+   * Gets the arguments, the result, Approve / Deny (`respond`), `send` and the default card.
+   */
+  toolRenderers?: ToolRenderers;
   /** `respondToTool` from useChat (spread in). Shows Approve / Deny on tools that need the user's OK. */
   respondToTool?: (toolCallId: string, approved: boolean) => void;
   /** Called when the user approves or denies a tool, e.g. for analytics. */
@@ -274,6 +297,7 @@ function ChatViewInner({
   styles: custom = {},
   renderAvatar,
   renderToolCall,
+  toolRenderers,
   renderTypingIndicator,
   renderSendButton,
   renderStopButton,
@@ -283,6 +307,7 @@ function ChatViewInner({
   autoSendVoice,
   speech,
   onFeedback,
+  feedbackReasons = false,
   rateMessage,
   editMessage,
   allowEdit = true,
@@ -329,11 +354,13 @@ function ChatViewInner({
   flushQueue,
   allowContinue = true,
   continueReply,
+  quickReplies = true,
   pageSize = 40,
   documentPreview = true,
   documentViewer,
   onFilePress,
   voiceMode = false,
+  autoSpeak = false,
 }: Omit<ChatViewProps, keyof ThemeProps | 'labels' | 'language'>) {
   const theme = useChatTheme();
   const labels = useChatLabels();
@@ -449,13 +476,36 @@ function ChatViewInner({
   }, [messages]);
 
   // Feedback: save the rating on the message (if the hook is spread in) and tell the app.
+  // 👎 can ask why first; the answer (or none, if the sheet is closed) goes to onFeedback once.
+  const [reasonFor, setReasonFor] = useState<ChatMessage | null>(null);
+  const reasonList = feedbackReasons === true ? labels.feedbackReasons : Array.isArray(feedbackReasons) ? feedbackReasons : [];
   const handleFeedback = useCallback(
     (message: ChatMessage, rating: 'up' | 'down' | null) => {
       feedback('rate');
       rateMessage?.(message.id, rating);
+      if (rating === 'down' && reasonList.length) {
+        setReasonFor(message);
+        return;
+      }
       onFeedback?.(message, rating);
     },
-    [rateMessage, onFeedback, feedback],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rateMessage, onFeedback, feedback, reasonList.join('\u0000')],
+  );
+  const reasonItems: MessageMenuItem[] = useMemo(
+    () =>
+      reasonFor
+        ? reasonList.map((reason) => ({
+            key: `reason:${reason}`,
+            label: reason,
+            onPress: () => {
+              rateMessage?.(reasonFor.id, 'down', reason);
+              onFeedback?.(reasonFor, 'down', reason);
+            },
+          }))
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [reasonFor, rateMessage, onFeedback, reasonList.join('\u0000')],
   );
 
   // Edit & resend: the composer switches to edit mode for the chosen message.
@@ -591,9 +641,49 @@ function ChatViewInner({
 
   const handleSuggestion = sendText;
 
+  // Per-tool components first, then renderToolCall, then the built-in card.
+  const toolCallRenderer = useMemo<MessageRenderers['renderToolCall']>(() => {
+    if (!toolRenderers) return renderToolCall;
+    return (part, message, respond) => {
+      const render = toolRenderers[part.name];
+      if (render) {
+        const out = render({
+          part,
+          args: part.args,
+          result: part.result,
+          state: part.state,
+          error: part.error,
+          message,
+          respond,
+          send: sendText,
+          defaultCard: <ToolCallCard part={part} onDecision={respond} />,
+        });
+        if (out !== undefined) return out;
+      }
+      return renderToolCall?.(part, message, respond);
+    };
+  }, [toolRenderers, renderToolCall, sendText]);
+
   const lastMessage = messages[messages.length - 1];
   const continuableId =
     allowContinue && continueReply && !isStreaming && lastMessage && canContinue(lastMessage) ? lastMessage.id : undefined;
+  // Quick replies: active on the latest reply; on older ones, show what the user picked.
+  const quickReplyState = useMemo(() => {
+    const out = new Map<string, { active: boolean; chosen?: string }>();
+    if (!quickReplies) return out;
+    messages.forEach((m, i) => {
+      if (m.role !== 'assistant' || !m.quickReplies?.length) return;
+      const next = messages[i + 1];
+      if (!next) out.set(m.id, { active: m.status !== 'streaming' });
+      else if (next.role === 'user') {
+        const said = getMessageText(next).trim();
+        const chosen = m.quickReplies.find((r) => r === said);
+        if (chosen) out.set(m.id, { active: false, chosen });
+      }
+    });
+    return out;
+  }, [messages, quickReplies]);
+
   const handleContinue = useCallback(() => {
     feedback('send');
     continueReply?.();
@@ -601,9 +691,15 @@ function ChatViewInner({
 
   // Read-aloud: one message at a time; tapping again stops it.
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const autoRef = useRef<{ id: string; speaker: StreamingSpeaker; offset: number; done: boolean } | null>(null);
+  const stopAuto = useCallback(() => {
+    autoRef.current?.speaker.stop();
+    autoRef.current = null;
+  }, []);
   const onSpeak = useCallback(
     (message: ChatMessage) => {
       if (!speech) return;
+      stopAuto();
       if (speakingId === message.id) {
         speech.stop();
         setSpeakingId(null);
@@ -614,9 +710,43 @@ function ChatViewInner({
         onDone: () => setSpeakingId((current) => (current === message.id ? null : current)),
       });
     },
-    [speech, speakingId],
+    [speech, speakingId, stopAuto],
   );
   useEffect(() => () => speech?.stop(), [speech]);
+
+  // autoSpeak: read the newest reply while it streams (and its continuation after Continue).
+  useEffect(() => {
+    if (!autoSpeak || !speech || voiceOpen) {
+      if (autoRef.current) stopAuto();
+      return;
+    }
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'assistant') return;
+    const text = getMessageText(last);
+    let current = autoRef.current;
+    if (current && current.id !== last.id) {
+      stopAuto(); // a new reply started: drop the old one
+      current = null;
+    }
+    if (current?.done && last.status === 'streaming') current = null; // Continue: read only the new part
+    if (!current) {
+      if (last.status !== 'streaming') return; // only replies that arrive while the chat is open
+      const id = last.id;
+      const offset = autoRef.current?.id === id ? autoRef.current.offset : 0;
+      const speaker = createStreamingSpeaker(speech, {
+        onStart: () => setSpeakingId(id),
+        onEnd: () => setSpeakingId((c) => (c === id ? null : c)),
+      });
+      current = autoRef.current = { id, speaker, offset, done: false };
+    }
+    current.speaker.push(text.slice(current.offset));
+    if (last.status !== 'streaming' && !current.done) {
+      current.speaker.finish();
+      current.done = true;
+      current.offset = text.length;
+    }
+  }, [messages, autoSpeak, speech, voiceOpen, stopAuto]);
+  useEffect(() => () => autoRef.current?.speaker.stop(), []);
 
   // Custom actions and the long-press menu.
   const actionsFor = useCallback(
@@ -723,7 +853,7 @@ function ChatViewInner({
           onCopyCode={onCopyCode}
           onLinkPress={onLinkPress}
           renderAvatar={renderAvatar}
-          renderToolCall={renderToolCall}
+          renderToolCall={toolCallRenderer}
           renderTypingIndicator={renderTypingIndicator}
           styles={custom}
           onSpeak={speech ? onSpeak : undefined}
@@ -744,6 +874,8 @@ function ChatViewInner({
           onImagePress={handleImagePress}
           onFilePress={handleFilePress}
           onContinue={item.id === continuableId ? handleContinue : undefined}
+          onQuickReply={quickReplyState.get(item.id)?.active && !isStreaming ? sendText : undefined}
+          quickReplyChosen={quickReplyState.get(item.id)?.chosen}
         />
       );
     },
@@ -767,7 +899,7 @@ function ChatViewInner({
       onCopyCode,
       onLinkPress,
       renderAvatar,
-      renderToolCall,
+      toolCallRenderer,
       renderTypingIndicator,
       custom,
       speech,
@@ -807,6 +939,8 @@ function ChatViewInner({
       handleFilePress,
       continuableId,
       handleContinue,
+      quickReplyState,
+      sendText,
     ],
   );
 
@@ -963,6 +1097,17 @@ function ChatViewInner({
       />
       {menuEnabled ? (
         <MessageMenu message={menuMessage} items={menuItems} onClose={() => setMenuMessage(null)} bottomInset={bottomInset} />
+      ) : null}
+      {reasonList.length && onFeedback ? (
+        <MessageMenu
+          message={reasonFor}
+          heading={labels.whatWentWrong}
+          title={labels.whatWentWrong}
+          items={reasonItems}
+          onCancel={() => reasonFor && onFeedback(reasonFor, 'down')}
+          onClose={() => setReasonFor(null)}
+          bottomInset={bottomInset}
+        />
       ) : null}
     </>
   );

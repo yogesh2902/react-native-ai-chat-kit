@@ -72,6 +72,10 @@ export type MessageBubbleProps = MessageRenderers & {
   onToolDecision?: (toolCallId: string, approved: boolean) => void;
   /** Shows a Continue button (the reply was cut off). */
   onContinue?: () => void;
+  /** Quick replies are active (this is the latest reply): tapping one sends it. */
+  onQuickReply?: (text: string) => void;
+  /** The quick reply the user already picked, shown highlighted. */
+  quickReplyChosen?: string;
   /** Mirror the swipe direction for right-to-left layouts. */
   rtl?: boolean;
   /** Briefly tint the message (after jumping to it from a quote). */
@@ -121,6 +125,8 @@ function MessageBubbleImpl({
   onImagePress,
   onFilePress,
   onContinue,
+  onQuickReply,
+  quickReplyChosen,
 }: MessageBubbleProps) {
   const theme = useChatTheme();
   const labels = useChatLabels();
@@ -447,6 +453,45 @@ function MessageBubbleImpl({
           </View>
         ) : null}
 
+        {!isUser && !streaming && message.quickReplies?.length && (onQuickReply || quickReplyChosen) ? (
+          <View style={styles.quickReplies} accessibilityLabel={labels.answerOptions} accessibilityRole="radiogroup">
+            {message.quickReplies.map((reply, i) => {
+              const chosen = reply === quickReplyChosen;
+              if (!onQuickReply && !chosen) return null;
+              return (
+                <FadeIn key={reply} delay={60 + i * 60} distance={6}>
+                  <Pressable
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: chosen, disabled: !onQuickReply }}
+                    disabled={!onQuickReply}
+                    onPress={() => {
+                      onFeedbackEvent?.('select');
+                      onQuickReply?.(reply);
+                    }}
+                    style={({ pressed }) => [
+                      styles.quickReply,
+                      {
+                        borderColor: theme.colors.accent,
+                        backgroundColor: chosen ? theme.colors.accent : withAlpha(theme.colors.accent, pressed ? 0.16 : 0.07),
+                        borderRadius: Math.max(10, theme.radius * 0.7),
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        { color: chosen ? readableOn(theme.colors.accent) : theme.colors.accent, fontSize: theme.fontSize * 0.92 },
+                        fontStyle(theme, 'bold'),
+                      ]}
+                    >
+                      {chosen ? `✓ ${reply}` : reply}
+                    </Text>
+                  </Pressable>
+                </FadeIn>
+              );
+            })}
+          </View>
+        ) : null}
+
         {!isUser && !streaming && onContinue ? (
           <View style={styles.suggestions}>
             <FadeIn delay={80} distance={6}>
@@ -686,6 +731,18 @@ function SuggestionChip({ text, onPress, trailing = ' ›' }: { text: string; on
   );
 }
 
+/** Black or white text, whichever reads better on a #RRGGBB background. */
+function readableOn(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return '#FFFFFF';
+  const n = parseInt(m[1]!, 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? '#111418' : '#FFFFFF';
+}
+
 export const MessageBubble = memo(MessageBubbleImpl);
 
 const styles = StyleSheet.create({
@@ -712,6 +769,8 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: 8, marginTop: 8 },
   action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   suggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  quickReplies: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  quickReply: { borderWidth: 1.5, paddingHorizontal: 14, paddingVertical: 10 },
   suggestion: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 13, paddingVertical: 7 },
   iconActions: { gap: 2, marginTop: 4, marginLeft: -6 },
   iconButton: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },

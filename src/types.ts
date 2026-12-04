@@ -81,7 +81,9 @@ export type MessageVersion = {
   status?: MessageStatus;
   error?: string;
   rating?: 'up' | 'down';
+  ratingReason?: string;
   suggestions?: string[];
+  quickReplies?: string[];
   sources?: ChatSource[];
   model?: string;
 };
@@ -133,8 +135,12 @@ export type ChatMessage = {
   error?: string;
   /** The user's thumbs up/down on an assistant reply. */
   rating?: 'up' | 'down';
+  /** Why the user rated a reply down, if they picked a reason (see `feedbackReasons`). */
+  ratingReason?: string;
   /** Follow-up prompts offered under an assistant reply. */
   suggestions?: string[];
+  /** Answers offered as buttons for a question in the reply (quick replies). Tapping one sends it. */
+  quickReplies?: string[];
   /** Pages or documents the reply cites. */
   sources?: ChatSource[];
   /** Other answers to the same question (from Regenerate). The current one lives in the message itself. */
@@ -153,6 +159,20 @@ export type ChatMessage = {
   model?: string;
   /** Assistant messages: why the reply ended. 'length' means it was cut off by the token limit. */
   finishReason?: FinishReason;
+  /** Assistant messages: tokens used, when the server sends them (`sendUsage`). */
+  usage?: ChatUsage;
+};
+
+/** Tokens a reply used (summed over every model call it took). */
+export type ChatUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  /** Input tokens served from the provider's prompt cache. */
+  cachedInputTokens?: number;
+  /** Input tokens written to the prompt cache (Claude). */
+  cacheWriteTokens?: number;
+  /** Output tokens spent on reasoning (included in outputTokens). */
+  reasoningTokens?: number;
 };
 
 /** Why a reply ended. 'length': cut off by the token limit; 'tool-calls': paused for tools. */
@@ -184,6 +204,10 @@ export type ChatChunk =
   | { type: 'source'; source: ChatSource }
   /** Why the reply ended. Send 'length' when it was cut off, so the app can offer Continue. */
   | { type: 'finish'; reason: FinishReason }
+  /** Tokens the reply used. */
+  | { type: 'usage'; usage: ChatUsage }
+  /** Answers to offer as buttons (quick replies), e.g. ['Window', 'Aisle']. */
+  | { type: 'quick-replies'; replies: string[] }
   | { type: 'error'; message: string };
 
 export type TransportRequest = {

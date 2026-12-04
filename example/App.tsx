@@ -31,10 +31,12 @@ import {
   getMessageText,
   isWebSpeechRecognitionAvailable,
   createStreamTransport,
+  createFeedbackSender,
   darkTheme,
   lightTheme,
   useChatSessions,
   useChatTheme,
+  withAlpha,
   PALETTE_NAMES,
   applyPalette,
   type ChatLanguage,
@@ -50,6 +52,8 @@ import {
   type SpeechRecognizer,
   type ChatThemeOverrides,
   type ToolCallPart,
+  type ToolRendererProps,
+  type ToolRenderers,
 } from 'react-native-ai-chat-kit';
 
 // Set EXPO_PUBLIC_CHAT_URL to your backend to stream real responses.
@@ -131,7 +135,8 @@ const welcome: WelcomeConfig = {
     { icon: '✈️', title: 'Plan a trip', description: 'Flights, then hold a seat', prompt: 'Plan a trip to Goa' },
     { icon: '🔎', title: 'Search the web', description: 'An answer with sources', prompt: 'Search the latest React Native news' },
     { icon: '🎨', title: 'Draw an image', description: 'A generated picture', prompt: 'Draw a sunset over a Goa beach' },
-    { icon: '🧮', title: 'Explain a formula', description: 'Math, rendered', prompt: 'Explain the quadratic formula' },
+    { icon: '🏨', title: 'Find a hotel', description: 'Answer with quick replies', prompt: 'Find me a hotel in Goa' },
+    { icon: '🌤️', title: 'Check the weather', description: 'A custom tool card', prompt: "What's the weather in Goa?" },
     { icon: '📖', title: 'Write a story', description: 'Cut off, then Continue', prompt: 'Write a short story set in Goa' },
   ],
 };
@@ -192,6 +197,63 @@ function FlightCard({ part }: { part: ToolCallPart }) {
   );
 }
 
+// ---- Custom tool cards (toolRenderers): the get_weather result as a real weather card ----
+type Weather = {
+  city: string;
+  condition: string;
+  icon: string;
+  temp: number;
+  feelsLike: number;
+  high: number;
+  low: number;
+  humidity: number;
+  wind: number;
+  forecast: { day: string; icon: string; high: number; low: number }[];
+};
+
+function WeatherCard({ result, state, defaultCard, send }: ToolRendererProps<{ city: string }, Weather>) {
+  const theme = useChatTheme();
+  // While the tool runs (or if it failed), keep the built-in card.
+  if (state !== 'done' || !result) return defaultCard;
+  // Tinted with the chat's accent color, so it follows the palette and dark mode.
+  const tint = withAlpha(theme.colors.accent, 0.1);
+  const line = withAlpha(theme.colors.accent, 0.22);
+  return (
+    <View style={[styles.weather, { backgroundColor: tint, borderColor: line }]}>
+      <View style={styles.weatherTop}>
+        <View>
+          <Text style={[styles.weatherCity, { color: theme.colors.textMuted }]}>{result.city} · now</Text>
+          <Text style={[styles.weatherTemp, { color: theme.colors.text }]}>{result.temp}°</Text>
+          <Text style={[styles.weatherCond, { color: theme.colors.text }]}>{result.condition}</Text>
+        </View>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={styles.weatherIcon}>{result.icon}</Text>
+          <Text style={[styles.weatherMeta, { color: theme.colors.textMuted }]}>H {result.high}° · L {result.low}°</Text>
+          <Text style={[styles.weatherMeta, { color: theme.colors.textMuted }]}>💧 {result.humidity}% · 💨 {result.wind} km/h</Text>
+        </View>
+      </View>
+      <View style={[styles.weatherDays, { borderTopColor: line }]}>
+        {result.forecast.map((d) => (
+          <Pressable
+            key={d.day}
+            accessibilityRole="button"
+            accessibilityLabel={`${d.day}, high ${d.high}, low ${d.low}. Plan a beach day`}
+            onPress={() => send(`Plan a beach day in ${result.city} on ${d.day}`)}
+            style={({ pressed }) => [styles.weatherDay, { opacity: pressed ? 0.6 : 1 }]}
+          >
+            <Text style={[styles.weatherDayName, { color: theme.colors.textMuted }]}>{d.day}</Text>
+            <Text style={styles.weatherDayIcon}>{d.icon}</Text>
+            <Text style={[styles.weatherDayTemp, { color: theme.colors.text }]}>{d.high}°</Text>
+            <Text style={[styles.weatherDayLow, { color: theme.colors.textMuted }]}>{d.low}°</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+const toolRenderers: ToolRenderers = { get_weather: (props) => <WeatherCard {...props} /> };
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -211,9 +273,18 @@ function Demo() {
   const branded = look === 'brand';
   const [language, setLanguage] = useState<ChatLanguage>('en');
   const [palette, setPalette] = useState<ChatPalette>('violet');
+  // /speak turns on reading replies aloud as they stream.
+  const [autoSpeak, setAutoSpeak] = useState(false);
 
   const transport = useMemo(
     () => (CHAT_URL ? createStreamTransport({ url: CHAT_URL }) : createMockTransport()),
+    [],
+  );
+  const feedbackSender = useMemo(
+    () =>
+      CHAT_URL
+        ? createFeedbackSender({ url: CHAT_URL })
+        : (message: ChatMessage, rating: 'up' | 'down' | null, reason?: string) => console.log('[feedback]', rating, reason ?? '', message.id),
     [],
   );
   const chat = useChatSessions({ transport, store, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
@@ -225,6 +296,7 @@ function Demo() {
       { name: 'new', icon: '🆕', description: 'Start a new chat', onRun: () => chat.newSession() },
       // Paging demo: a 120-message chat. Older messages load as you scroll up.
       { name: 'long', icon: '📜', description: 'Fill this chat with 120 messages', onRun: () => chat.setMessages(longChat(120)) },
+      { name: 'speak', icon: '🔊', description: 'Read replies aloud as they stream (on/off)', onRun: () => setAutoSpeak((on) => !on) },
     ],
     [chat.newSession, chat.setMessages],
   );
@@ -245,6 +317,7 @@ function Demo() {
         typingIndicator="text"
         streamingCursor
         messageActions={messageActions}
+        toolRenderers={toolRenderers}
         allowDelete
         allowReply
         editAnyMessage
@@ -257,7 +330,10 @@ function Demo() {
         haptics={haptics}
         sounds={sounds}
         network={network}
-        onFeedback={(message, rating) => console.log('[feedback]', rating, message.id)}
+        // With a real server, 👍/👎 (and the reason) go to its onFeedback; in the demo they're logged.
+        onFeedback={feedbackSender}
+        feedbackReasons
+        autoSpeak={autoSpeak}
         suggestions={['What can you render?', 'Plan a trip to Goa', 'Show me the setup code']}
         onCopyCode={(code) => Clipboard.setStringAsync(code)}
         onCopyMessage={(text) => Clipboard.setStringAsync(text)}
@@ -429,6 +505,19 @@ const styles = StyleSheet.create({
   paletteDot: { width: 18, height: 18, borderRadius: 9, alignSelf: 'center', borderWidth: 2, borderColor: 'rgba(255,255,255,0.8)' },
   avatar: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  weather: { marginVertical: 6, borderRadius: 16, borderWidth: 1, overflow: 'hidden', maxWidth: 380 },
+  weatherTop: { flexDirection: 'row', justifyContent: 'space-between', padding: 14 },
+  weatherCity: { fontSize: 13, fontWeight: '600' },
+  weatherTemp: { fontSize: 44, fontWeight: '800', lineHeight: 50 },
+  weatherCond: { fontSize: 15, fontWeight: '600' },
+  weatherIcon: { fontSize: 40 },
+  weatherMeta: { fontSize: 12, marginTop: 4 },
+  weatherDays: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, paddingVertical: 10, paddingHorizontal: 8 },
+  weatherDay: { alignItems: 'center', flex: 1 },
+  weatherDayName: { fontSize: 12, fontWeight: '600' },
+  weatherDayIcon: { fontSize: 20, marginVertical: 3 },
+  weatherDayTemp: { fontSize: 14, fontWeight: '700' },
+  weatherDayLow: { fontSize: 12 },
   flightCard: { marginVertical: 6, padding: 12, borderRadius: 10, backgroundColor: '#EDE7FF', borderLeftWidth: 4, borderLeftColor: BRAND },
   flightTitle: { fontSize: 15, fontWeight: '700', color: '#1F1633' },
   flightSub: { fontSize: 13, color: '#5B4B8A', marginTop: 2 },
