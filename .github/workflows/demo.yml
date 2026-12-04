@@ -1,0 +1,62 @@
+name: Web demo
+
+# Publishes the example app to https://yogesh2902.github.io/react-native-ai-chat-kit/
+on:
+  push:
+    branches: [main]
+    paths: [src/**, assets/**, example/**, package.json, .github/workflows/demo.yml]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  # Pages only deploys from main, and a release runs on its tag, so start a new run on main.
+  redeploy:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run demo.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  deploy:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: example/package-lock.json
+      - run: npm ci
+        working-directory: example
+      # Label the demo as a preview while this version isn't on npm.
+      - run: |
+          version=$(node -p "require('./package.json').version")
+          if [ -z "$(npm view "react-native-ai-chat-kit@$version" version 2>/dev/null)" ]; then
+            echo "EXPO_PUBLIC_PREVIEW_VERSION=$version" >> "$GITHUB_ENV"
+          fi
+      - run: npx expo export --platform web --output-dir dist
+        working-directory: example
+        env:
+          DEMO_BASE_URL: /react-native-ai-chat-kit
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: example/dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
