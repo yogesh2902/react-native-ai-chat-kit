@@ -2,7 +2,7 @@
 
 ## 0.6.0
 
-Every new feature is optional.
+Upgrading needs no code changes, and almost every new feature is off until you use it. Two things work differently right away: replies cut off while the app was in the background now finish on their own (`backgroundRecovery: false` turns that off), and Claude prompt caching is on. If you use the ready-made server, update it together with the app to get all of it.
 
 - **Your own tool cards**: `toolRenderers={{ get_weather: WeatherCard }}` renders a tool call with your component. Renderers get `args`, `result`, `state`, `error`, `message`, `respond` (Approve / Deny), `send` (send a message as the user) and the built-in `defaultCard`; return `undefined` to fall back. The demo transport has a weather tool with rich data to try it.
 - **MCP tools on the server**: `mcpServers: [{ url, headers, prefix, tools, needsApproval }]` connects to remote MCP servers over Streamable HTTP (JSON or SSE replies, sessions, paging) and offers their tools like your own. Tools not marked read-only ask the user first. Tool lists are cached; unreachable servers are skipped.
@@ -19,8 +19,6 @@ Every new feature is optional.
 - **`toModel`** on server tools: send the model a summary while the app's card gets the full result.
 - **Friendlier errors**: when a server answers with `{ "error": "…" }`, the app shows that message instead of the raw response.
 - **Fix**: a connection that dropped without an error (iOS can report it as a normal end) left half an answer looking finished. It now counts as a dropped connection: recovered after a trip to the background, otherwise shown with Retry and Continue. The server marks the `start` and `end` of every reply for this.
-- **Fix**: approving an MCP tool failed when the server had no tools of its own.
-- **Fix**: continuing a reply after an approval now has its own rate limit, so one approved reply can't be replayed without end.
 - **Fix**: a tool card in a saved chat no longer spins forever after the app was closed mid-reply.
 - **Live check**: `npm run live-check` runs a plain reply, a tool call, an approval round trip, a phone tool, a chart and usage reporting against the real OpenAI, Claude and Gemini APIs with your keys.
 - **Tests**: 290 in total, including phone tools, charts, background recovery, the chat button, a fake MCP server, usage across tool steps, rate limits, custom tool cards, quick replies, streaming speech, prompt caching and feedback.
