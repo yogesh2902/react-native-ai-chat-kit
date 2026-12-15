@@ -12,10 +12,18 @@ Every new feature is optional.
 - **Read aloud as it streams**: `autoSpeak` reads each new reply aloud starting at the first sentence (code blocks skipped), and voice mode now speaks while the answer is still being written. New `createStreamingSpeaker`; `TextToSpeech` gains an optional `enqueue` (implemented by `createExpoSpeech`) for gapless sentences.
 - **Prompt caching**: the server (and `createProviderTransport`) ask Claude to cache the conversation, so follow-ups re-read it at a fraction of the price. On by default; `promptCaching: false` or `AI_PROMPT_CACHING=false` turns it off. `onUsage` adds `cacheWriteTokens`.
 - **Feedback to your server**: `feedbackReasons` asks why after 👎 (built-in reasons in all 9 languages, or your own); `onFeedback` gets the reason and `rateMessage` saves it as `message.ratingReason`. `createFeedbackSender({ url })` posts ratings to the server handler's new `onFeedback`.
+- **Phone tools**: `useChat({ tools })` lets the model use functions that run in your app (`defineAppTool`), with Approve / Deny where you want it. `createExpoDeviceTools({ Location, Calendar, Contacts })` has location, calendar and contacts ready. Turn them on at the server with `appTools` (or `AI_APP_TOOLS`); they also work without a server through `createProviderTransport`, and custom backends can use the new `app-tool-call` event.
+- **Charts in replies**: the model can answer with bar, line and pie charts, drawn with plain views (no dependencies). Tap to read values, switch to a table, light / dark / right-to-left, described to screen readers. `charts: true` on the server (or `AI_CHARTS`) teaches the model; `charts` on `ChatView` customizes colors or the renderer. Copy and export turn charts into tables.
+- **Background recovery**: a reply cut off because the user switched apps is finished in the same message when they return. On by default; `backgroundRecovery: false` turns it off. A reply that was running a server tool is never repeated.
+- **Floating chat button**: `<ChatLauncher {...chat} title="Support" />` opens the chat over any screen, with an unread badge; a sheet on phones, a corner card on wide screens. `useUnreadReplies` gives you the count for your own button. `Composer` gains `defaultText` and `onTextChange`.
 - **`toModel`** on server tools: send the model a summary while the app's card gets the full result.
 - **Friendlier errors**: when a server answers with `{ "error": "…" }`, the app shows that message instead of the raw response.
-- **Live check**: `npm run live-check` runs a plain reply, a tool call, an approval round trip and usage reporting against the real OpenAI, Claude and Gemini APIs with your keys.
-- **Tests**: 214 in total, including a fake MCP server, usage across tool steps, rate limits, custom tool cards, quick replies, streaming speech, prompt caching and feedback.
+- **Fix**: a connection that dropped without an error (iOS can report it as a normal end) left half an answer looking finished. It now counts as a dropped connection: recovered after a trip to the background, otherwise shown with Retry and Continue. The server marks the `start` and `end` of every reply for this.
+- **Fix**: approving an MCP tool failed when the server had no tools of its own.
+- **Fix**: continuing a reply after an approval now has its own rate limit, so one approved reply can't be replayed without end.
+- **Fix**: a tool card in a saved chat no longer spins forever after the app was closed mid-reply.
+- **Live check**: `npm run live-check` runs a plain reply, a tool call, an approval round trip, a phone tool, a chart and usage reporting against the real OpenAI, Claude and Gemini APIs with your keys.
+- **Tests**: 290 in total, including phone tools, charts, background recovery, the chat button, a fake MCP server, usage across tool steps, rate limits, custom tool cards, quick replies, streaming speech, prompt caching and feedback.
 
 ## 0.5.0
 

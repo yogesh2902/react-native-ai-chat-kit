@@ -134,6 +134,16 @@ describe('MCP tools', () => {
     expect(w.providerBodies[0].tools).toBeUndefined();
   });
 
+  it('runs an approved MCP tool when there are no other tools', async () => {
+    const w = world([claudeToolCall('toolu_2', 'book_hotel', { hotel: 'Casa Baga' }), claudeText('Booked.')]);
+    const options = { ...base(w.fetch), mcpServers: [{ url: MCP }] };
+    const ask = (await post(options, { messages: [user] })).chunks.find((c) => c.type === 'tool-approval-request') as { resumeToken: string };
+    const toolCalls = [{ id: 'toolu_2', name: 'book_hotel', approval: 'approved', resumeToken: ask.resumeToken }];
+    const { chunks } = await post(options, { messages: [user, { role: 'assistant', content: '', toolCalls }] });
+    expect(w.mcpCalls.find((c) => c.method === 'tools/call')!.params).toEqual({ name: 'book_hotel', arguments: { hotel: 'Casa Baga' } });
+    expect(textOf(chunks)).toBe('Booked.');
+  });
+
   it('your own tools win a name clash', async () => {
     const own = vi.fn(() => 'mine');
     const w = world([claudeToolCall('t', 'book_hotel', {}), claudeText('ok')]);
@@ -214,6 +224,18 @@ describe('rate limits', () => {
     await post(options, { messages: [user] });
     const blocked = await post(options, { messages: [user] });
     expect(JSON.parse(blocked.text).error).toBe('Daily limit reached. Upgrade for more.');
+  });
+
+  it('lets a paused reply go on, but not be replayed without end', async () => {
+    const store = createMemoryRateLimitStore();
+    const tools = { pay: defineTool({ description: 'Pay', needsApproval: true, execute: () => 'paid' }) };
+    const options = (f: typeof fetch): ChatHandlerOptions => ({ ...base(f), tools, maxSteps: 3, rateLimit: { max: 1, store, key: () => 'me' } });
+    const ask = (await post(options(world([claudeToolCall('t1', 'pay', {})]).fetch), { messages: [user] })).chunks.find((c) => c.type === 'tool-approval-request') as { resumeToken: string };
+    const toolCalls = [{ id: 't1', name: 'pay', approval: 'approved', resumeToken: ask.resumeToken }];
+    const resume = () => post(options(world([claudeText('Paid.')]).fetch), { messages: [user, { role: 'assistant', content: '', toolCalls }] });
+    const statuses: number[] = [];
+    for (let i = 0; i < 4; i++) statuses.push((await resume()).res.status);
+    expect(statuses).toEqual([200, 200, 200, 429]);
   });
 });
 

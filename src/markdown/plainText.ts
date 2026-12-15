@@ -1,6 +1,9 @@
+import { replaceCharts } from '../charts/spec';
+
 /** Turn markdown into natural text for text-to-speech (no symbols, no code). */
 export function toSpeakableText(markdown: string): string {
-  return markdown
+  // A chart is read as its title; the sentence around it says what it shows.
+  return replaceCharts(markdown, (spec) => (spec.title ? `${spec.title}.` : ''))
     .replace(/```[\s\S]*?(```|$)/g, ' (code omitted) ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')

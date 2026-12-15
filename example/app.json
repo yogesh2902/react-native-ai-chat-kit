@@ -23,7 +23,13 @@
     },
     "plugins": [
       "expo-audio",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Lets the assistant answer questions about places near you, when you approve it."
+        }
+      ]
     ]
   }
 }

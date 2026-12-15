@@ -126,6 +126,17 @@ export const arabicLabels: ChatLabels = {
   openIn: 'فتح في…',
   noPreview: 'لا يمكن معاينة هذا الملف هنا. استخدم "فتح في…" لعرضه في تطبيق آخر.',
 
+  chart: 'رسم بياني',
+  drawingChart: 'جارٍ رسم المخطط…',
+  showTable: 'عرض كجدول',
+  showChart: 'عرض المخطط',
+  chartOther: 'أخرى',
+  chartTotal: 'الإجمالي',
+
+  openChat: 'فتح الدردشة',
+  closeChat: 'إغلاق الدردشة',
+  unreadMessages: (count) => (count === 1 ? 'رسالة جديدة واحدة' : count === 2 ? 'رسالتان جديدتان' : `رسائل جديدة: ${count}`),
+
   chooseModel: 'اختيار النموذج',
   currentModel: (name) => `النموذج: ${name}`,
 

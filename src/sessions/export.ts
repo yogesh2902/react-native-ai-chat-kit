@@ -1,3 +1,4 @@
+import { replaceCharts } from '../charts/spec';
 import { toSpeakableText } from '../markdown/plainText';
 import type { ChatMessage } from '../types';
 
@@ -40,7 +41,7 @@ export function exportChat(messages: ChatMessage[], options: ExportOptions = {})
     if (m.replyTo?.text) out.push(md ? `> ${m.replyTo.text}` : `"${m.replyTo.text}"`);
     const body: string[] = [];
     for (const part of m.parts) {
-      if (part.type === 'text') body.push(md ? part.text.trim() : toSpeakableText(part.text));
+      if (part.type === 'text') body.push(md ? replaceCharts(part.text).trim() : toSpeakableText(replaceCharts(part.text)));
       else if (part.type === 'image') body.push(md ? `_[Image${part.name ? `: ${part.name}` : ''}]_` : `[Image${part.name ? `: ${part.name}` : ''}]`);
       else if (part.type === 'file') body.push(md ? `_[File: ${part.name}]_` : `[File: ${part.name}]`);
       else if (part.type === 'tool-call') {

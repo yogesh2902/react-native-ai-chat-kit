@@ -3,6 +3,7 @@
  * and the server handler (`react-native-ai-chat-kit/server`). Pure functions,
  * no platform APIs, so they run in React Native, browsers and any JS server.
  */
+import { CHART_INSTRUCTIONS } from './charts/spec';
 import { parseAnthropic, parseGemini, parseOpenAI, type StreamParser } from './transports/parsers';
 
 export type ProviderName = 'openai' | 'anthropic' | 'gemini';
@@ -41,6 +42,11 @@ export type ProviderConfig = {
    * Default true.
    */
   promptCaching?: boolean;
+  /**
+   * Teach the model to answer with bar, line and pie charts, which the chat draws
+   * (adds a short instruction to the system prompt). Default false.
+   */
+  charts?: boolean;
 };
 
 /** A file sent to the model as base64. Text documents should be inlined into `content` instead. */
@@ -131,7 +137,7 @@ const isImage = (a: ProviderAttachment) => a.mimeType.startsWith('image/');
 
 /** Combine the configured system prompt with any system messages in the conversation. */
 function systemPrompt(config: ProviderConfig, messages: ProviderMessage[]): string | undefined {
-  const parts = [config.system, ...messages.filter((m) => m.role === 'system').map((m) => m.content)].filter(
+  const parts = [config.system, config.charts ? CHART_INSTRUCTIONS : undefined, ...messages.filter((m) => m.role === 'system').map((m) => m.content)].filter(
     (s): s is string => !!s && !!s.trim(),
   );
   return parts.length ? parts.join('\n\n') : undefined;

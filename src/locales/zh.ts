@@ -93,6 +93,17 @@ export const chineseLabels: ChatLabels = {
   openIn: '用其他应用打开…',
   noPreview: '此文件无法在此预览。请使用“用其他应用打开…”在其他应用中查看。',
 
+  chart: '图表',
+  drawingChart: '正在绘制图表…',
+  showTable: '以表格显示',
+  showChart: '显示图表',
+  chartOther: '其他',
+  chartTotal: '总计',
+
+  openChat: '打开聊天',
+  closeChat: '关闭聊天',
+  unreadMessages: (count) => `${count} 条新消息`,
+
   chooseModel: '选择模型',
   currentModel: (name) => `模型：${name}`,
 

@@ -96,6 +96,17 @@ export const frenchLabels: ChatLabels = {
   openIn: 'Ouvrir dans…',
   noPreview: "Impossible d'afficher l'aperçu de ce fichier ici. Utilisez Ouvrir dans… pour le voir dans une autre app.",
 
+  chart: 'Graphique',
+  drawingChart: 'Création du graphique…',
+  showTable: 'Afficher le tableau',
+  showChart: 'Afficher le graphique',
+  chartOther: 'Autres',
+  chartTotal: 'Total',
+
+  openChat: 'Ouvrir la discussion',
+  closeChat: 'Fermer la discussion',
+  unreadMessages: (count) => (count === 1 ? '1 nouveau message' : `${count} nouveaux messages`),
+
   chooseModel: 'Choisir un modèle',
   currentModel: (name) => `Modèle : ${name}`,
 

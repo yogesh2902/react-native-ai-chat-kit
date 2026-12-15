@@ -4,6 +4,8 @@ import { useChatLabels } from '../labels';
 import { fontStyle, useChatTheme, type ChatTheme } from '../theme';
 import type { ChatSource } from '../types';
 import { resolveCodeBlocks } from '../components/featureSwitches';
+import { Chart, ChartPlaceholder } from '../charts/Chart';
+import { isChartLanguage, parseChart, type ChartSpec } from '../charts/spec';
 import { highlight } from './highlight';
 import { texToUnicode } from './math';
 import { parseBlocks, parseInline, type Block, type InlineNode } from './parse';
@@ -30,8 +32,18 @@ export type MathOptions = {
   render?: (tex: string, display: boolean) => React.ReactNode | undefined;
 };
 
+/** Charts in replies (```chart blocks). Pass as `charts` on ChatView. */
+export type ChartOptions = {
+  /** Series colors, used in order. */
+  colors?: readonly string[];
+  /** Draw charts yourself (e.g. with victory-native). Return undefined for the built-in chart. */
+  render?: (spec: ChartSpec) => React.ReactNode | undefined;
+};
+
 /** Markdown features ChatView turns on for every message. */
 export type MarkdownFeatures = {
+  /** Draw ```chart blocks. On unless `false`. */
+  charts?: false | ChartOptions;
   /** LaTeX math. Off when undefined. */
   math?: MathOptions;
   /** Tapping an image in a reply (opens the viewer in ChatView). */
@@ -40,6 +52,7 @@ export type MarkdownFeatures = {
 
 export const MarkdownFeaturesContext = createContext<MarkdownFeatures>({});
 const NO_RENDERER: MathOptions = {};
+const DEFAULT_CHARTS: ChartOptions = {};
 
 
 /** GitHub-light style colors for `codeBlocks.theme: 'light'`. */
@@ -87,6 +100,8 @@ export type StreamingMarkdownProps = {
   codeBlocks?: boolean | CodeBlockOptions;
   /** Render LaTeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`). Defaults to what ChatView's `math` prop sets. */
   math?: boolean | MathOptions;
+  /** Draw ```chart blocks as charts (default), or show them as code (`false`). */
+  charts?: boolean | ChartOptions;
   /** Sources for this text: `[1]`, `[2]`… become tappable superscripts that open them. */
   citations?: ChatSource[];
   /** Tapping a citation. Defaults to opening the source's URL. */
@@ -103,6 +118,7 @@ type Ctx = {
   citations?: ChatSource[];
   onCitationPress?: (source: ChatSource, index: number) => void;
   math?: MathOptions;
+  charts?: ChartOptions;
   onImagePress?: (uri: string, alt?: string) => void;
 };
 
@@ -117,11 +133,13 @@ export function StreamingMarkdown({
   citations,
   onCitationPress,
   math: mathProp,
+  charts: chartsProp,
 }: StreamingMarkdownProps) {
   const theme = useChatTheme();
   const contextCode = useContext(CodeBlockOptionsContext);
   const features = useContext(MarkdownFeaturesContext);
   const math = mathProp === undefined ? features.math : mathProp === false ? undefined : mathProp === true ? features.math ?? NO_RENDERER : mathProp;
+  const charts = chartsProp === undefined || chartsProp === true ? features.charts : chartsProp;
   const blocks = useMemo(() => parseBlocks(children, { math: !!math }), [children, math]);
   const ctx: Ctx = {
     theme,
@@ -133,6 +151,7 @@ export function StreamingMarkdown({
     citations: citations?.length ? citations : undefined,
     onCitationPress,
     math,
+    charts: charts === false ? undefined : (charts ?? DEFAULT_CHARTS),
     onImagePress: features.onImagePress,
   };
 
@@ -162,6 +181,7 @@ const MemoBlock = memo(BlockView, (a, b) =>
   a.ctx.code === b.ctx.code &&
   a.ctx.citations === b.ctx.citations &&
   a.ctx.math === b.ctx.math &&
+  a.ctx.charts === b.ctx.charts &&
   a.ctx.onImagePress === b.ctx.onImagePress &&
   (a.block.type !== 'code' || b.block.type !== 'code' || a.block.closed === b.block.closed),
 );
@@ -219,6 +239,7 @@ function BlockView({ block, partial, ctx, first }: { block: Block; partial: bool
         </View>
       );
     case 'code':
+      if (ctx.charts && isChartLanguage(block.lang)) return <ChartBlock block={block} partial={partial} ctx={ctx} style={spacing} />;
       return <CodeBlock code={block.code} lang={block.lang} ctx={ctx} style={spacing} streaming={partial} />;
     case 'table':
       return <Table block={block} ctx={ctx} partial={partial} style={spacing} />;
@@ -242,6 +263,18 @@ function BlockView({ block, partial, ctx, first }: { block: Block; partial: bool
     default:
       return null;
   }
+}
+
+function ChartBlock({ block, partial, ctx, style }: { block: Extract<Block, { type: 'code' }>; partial: boolean; ctx: Ctx; style: object | null }) {
+  const spec = useMemo(() => parseChart(block.code), [block.code]);
+  if (spec) {
+    const custom = ctx.charts?.render?.(spec);
+    if (custom !== undefined) return <View style={style}>{custom}</View>;
+    return <Chart spec={spec} colors={ctx.charts?.colors} style={style} />;
+  }
+  if (partial && !block.closed) return <ChartPlaceholder style={style} />;
+  // Not a chart after all: show what the model wrote.
+  return <CodeBlock code={block.code} lang={block.lang} ctx={ctx} style={style} streaming={partial} />;
 }
 
 function Inline({ nodes, ctx }: { nodes: InlineNode[]; ctx: Ctx }) {

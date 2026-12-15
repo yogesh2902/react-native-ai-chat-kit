@@ -69,6 +69,10 @@ export type ComposerProps = {
   commands?: ChatCommand[];
   /** Shows a voice-conversation button next to the mic. */
   onVoiceMode?: () => void;
+  /** Text in the input when it first shows, e.g. a saved draft. */
+  defaultText?: string;
+  /** Called as the text changes, e.g. to save a draft. */
+  onTextChange?: (text: string) => void;
 };
 
 const formatBytes = (n?: number) =>
@@ -100,11 +104,13 @@ export function Composer({
   topAccessory,
   commands,
   onVoiceMode,
+  defaultText = '',
+  onTextChange,
 }: ComposerProps) {
   const theme = useChatTheme();
   const labels = useChatLabels();
   const { colors } = theme;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(defaultText);
   const [focused, setFocused] = useState(false);
   // Only `focus` is needed; typed loosely because TextInput's instance type differs across RN versions.
   const inputRef = useRef<{ focus: () => void } | null>(null);
@@ -118,6 +124,15 @@ export function Composer({
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const canSend = !disabled && !isStreaming && !picking && !listening && (text.trim().length > 0 || pending.length > 0);
+
+  const onTextChangeRef = useRef(onTextChange);
+  onTextChangeRef.current = onTextChange;
+  const reportedRef = useRef(text);
+  useEffect(() => {
+    if (reportedRef.current === text) return;
+    reportedRef.current = text;
+    onTextChangeRef.current?.(text);
+  }, [text]);
 
   const showError = (message: string) => {
     setError(message);

@@ -1,3 +1,4 @@
+import { replaceCharts } from '../charts/spec';
 import { getMessageText, type ChatMessage } from '../types';
 
 /** Lightweight info shown in the history list (no message bodies). */
@@ -62,7 +63,7 @@ export function deriveTitle(messages: ChatMessage[], maxLength = 48): string {
 
 export function derivePreview(messages: ChatMessage[], maxLength = 90): string {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const text = getMessageText(messages[i]!)
+    const text = replaceCharts(getMessageText(messages[i]!), (spec) => `📊 ${spec.title ?? ''}`)
       .replace(/[`*_#>|~-]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();

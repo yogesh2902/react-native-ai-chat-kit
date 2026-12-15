@@ -8,6 +8,7 @@ import * as Haptics from 'expo-haptics';
 import * as Sharing from 'expo-sharing';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -16,7 +17,11 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { WebView } from 'react-native-webview';
 import {
   ChatHistory,
+  ChatLauncher,
   ChatView,
+  createExpoDeviceTools,
+  defineAppTool,
+  useChat,
   createExpoAttachmentPickers,
   createExpoDocumentViewer,
   createExpoHaptics,
@@ -63,6 +68,10 @@ const CHAT_URL = process.env.EXPO_PUBLIC_CHAT_URL;
 
 // Conversations are saved on the device, so they survive app restarts.
 const store = createKeyValueStore(AsyncStorage);
+
+// Tools on the phone: the assistant can ask for the location (with Approve / Deny in the chat).
+// Pass Calendar and Contacts from expo-calendar and expo-contacts for those too.
+const deviceTools = createExpoDeviceTools({ Location });
 
 // Photos, camera and files. Images are resized to 1568px and compressed to JPEG before upload.
 const attachments = createExpoAttachmentPickers({ ImagePicker, DocumentPicker, ImageManipulator });
@@ -134,8 +143,8 @@ const welcome: WelcomeConfig = {
   subtitle: 'Try a card below, or type anything. This demo runs without an API key.',
   cards: [
     { icon: '✈️', title: 'Plan a trip', description: 'Flights, then hold a seat', prompt: 'Plan a trip to Goa' },
-    { icon: '🔎', title: 'Search the web', description: 'An answer with sources', prompt: 'Search the latest React Native news' },
-    { icon: '🎨', title: 'Draw an image', description: 'A generated picture', prompt: 'Draw a sunset over a Goa beach' },
+    { icon: '📊', title: 'See a chart', description: 'Drawn in the reply', prompt: 'Show a chart of visitors by month' },
+    { icon: '📍', title: 'Find places nearby', description: 'Uses your phone, if you allow it', prompt: "What's near me?" },
     { icon: '🏨', title: 'Find a hotel', description: 'Answer with quick replies', prompt: 'Find me a hotel in Goa' },
     { icon: '🌤️', title: 'Check the weather', description: 'A custom tool card', prompt: "What's the weather in Goa?" },
     { icon: '📖', title: 'Write a story', description: 'Cut off, then Continue', prompt: 'Write a short story set in Goa' },
@@ -300,7 +309,26 @@ function Demo() {
         : (message: ChatMessage, rating: 'up' | 'down' | null, reason?: string) => console.log('[feedback]', rating, reason ?? '', message.id),
     [],
   );
-  const chat = useChatSessions({ transport, store, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
+  // Any function in your app can be a tool: here the assistant switches the app's own look.
+  const tools = useMemo(
+    () => ({
+      ...deviceTools,
+      set_appearance: defineAppTool<{ mode: 'light' | 'dark' }>({
+        description: 'Switch the app between light and dark mode',
+        parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['light', 'dark'] } }, required: ['mode'] },
+        label: ({ mode }) => `Switching to ${mode} mode`,
+        execute: ({ mode }) => {
+          setScheme(mode === 'dark' ? 'dark' : 'light');
+          return { mode };
+        },
+      }),
+    }),
+    [],
+  );
+  // /support shows the floating chat button, with its own separate conversation.
+  const [showSupport, setShowSupport] = useState(false);
+  const support = useChat({ transport });
+  const chat = useChatSessions({ transport, store, tools, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
   // Slash commands: type "/" in the composer. Prompt commands are expanded before sending;
   // onRun commands run app code instead.
   const commands = useMemo<ChatCommand[]>(
@@ -309,6 +337,7 @@ function Demo() {
       { name: 'new', icon: '🆕', description: 'Start a new chat', onRun: () => chat.newSession() },
       // Paging demo: a 120-message chat. Older messages load as you scroll up.
       { name: 'long', icon: '📜', description: 'Fill this chat with 120 messages', onRun: () => chat.setMessages(longChat(120)) },
+      { name: 'support', icon: '💬', description: 'Show the floating chat button (on/off)', onRun: () => setShowSupport((on) => !on) },
       { name: 'speak', icon: '🔊', description: 'Read replies aloud as they stream (on/off)', onRun: () => setAutoSpeak((on) => !on) },
     ],
     [chat.newSession, chat.setMessages],
@@ -347,7 +376,7 @@ function Demo() {
         onFeedback={feedbackSender}
         feedbackReasons
         autoSpeak={autoSpeak}
-        suggestions={['What can you render?', 'Plan a trip to Goa', 'Show me the setup code']}
+        suggestions={['What can you render?', 'Turn on dark mode', 'Search the latest React Native news', 'Draw a sunset over a Goa beach']}
         onCopyCode={(code) => Clipboard.setStringAsync(code)}
         onCopyMessage={(text) => Clipboard.setStringAsync(text)}
         bottomInset={insets.bottom}
@@ -408,6 +437,23 @@ function Demo() {
           </View>
         }
       />
+
+      {showSupport ? (
+        <ChatLauncher
+          {...support}
+          title="Support"
+          subtitle="Replies right away"
+          colorScheme={scheme}
+          language={language}
+          palette={palette}
+          topInset={Platform.OS === 'web' ? undefined : insets.top}
+          bottomInset={insets.bottom}
+          // Clear of the main chat's input.
+          offset={{ bottom: 130 }}
+          emptyState={<Text style={{ color: colors.textMuted, textAlign: 'center' }}>Hi! Ask us anything. 👋</Text>}
+          suggestions={['Plan a trip to Goa', 'Show a chart of visitors']}
+        />
+      ) : null}
 
       <SlideOver visible={historyOpen} onClose={() => setHistoryOpen(false)}>
         <ChatHistory

@@ -222,3 +222,21 @@ describe('server model allowlist', () => {
     expect(await modelUsed({}, 'smart')).toBe('default-model');
   });
 });
+
+describe('reply boundaries', () => {
+  it.each([{}, { quickReplies: true }])('marks where a reply starts and ends, so the app can notice a dropped connection %o', async (extra) => {
+    const handler = createChatHandler({
+      provider: 'openai',
+      apiKey: 'k',
+      model: 'm',
+      ...extra,
+      fetch: (async () =>
+        new Response('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n', { status: 200 })) as unknown as typeof fetch,
+    });
+    const body = JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] });
+    const read = async () => (await (await handler(new Request('http://x', { method: 'POST', body }))).text()).trim().split('\n\n');
+    const events = await read();
+    expect(events[0]).toBe('data: {"type":"start"}');
+    expect(events.at(-1)).toBe('data: {"type":"end"}');
+  });
+});

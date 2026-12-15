@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyChunks, settleReasoning, settleToolCalls } from './applyChunk';
+import { isNetworkError } from './adapters/network';
+import { appToolDefinitions, executeAppTool, readyAppCalls, toolText, type AppTools } from './appTools';
 import { toSpeakableText } from './markdown/plainText';
+import {
+  createAppPresence,
+  madeProgress,
+  MAX_RECOVERIES,
+  MIN_AWAY_MS,
+  pause,
+  planRecovery,
+  RECOVERY_DELAYS,
+  type AppPresence,
+  type RecoveryOptions,
+} from './recovery';
 import {
   getMessageText,
   type ChatChunk,
@@ -12,6 +25,7 @@ import {
   type MessagePart,
   type MessageVersion,
   type ReplyReference,
+  type ToolCallPart,
 } from './types';
 
 export type UseChatOptions = {
@@ -38,7 +52,20 @@ export type UseChatOptions = {
    * It's sent with the request only; it never shows in the chat.
    */
   continuePrompt?: string;
+  /**
+   * Tools the model can use that run on the phone, inside your app (see `defineAppTool` and
+   * `createExpoDeviceTools`). With the built-in server, also turn on its `appTools` option.
+   */
+  tools?: AppTools;
+  /**
+   * Phones cut connections when the user switches apps. When that happens during a reply, finish
+   * it once they're back instead of showing an error. Default true.
+   */
+  backgroundRecovery?: boolean | RecoveryOptions;
 };
+
+/** More rounds of app tools than any sensible reply needs; stops a backend that never stops asking. */
+const MAX_TOOL_ROUNDS = 16;
 
 export const DEFAULT_CONTINUE_PROMPT =
   'Your last reply was cut off. Continue it exactly where it stopped, mid-sentence if needed. ' +
@@ -54,6 +81,15 @@ export function canContinue(message: ChatMessage): boolean {
   if (message.parts.some((p) => p.type === 'tool-call' && p.approval === 'pending')) return false;
   return message.finishReason === 'length' || message.status === 'stopped' || message.status === 'error';
 }
+
+/** The hidden request for the rest of a reply. */
+const continueInstruction = (assistantId: string, prompt = DEFAULT_CONTINUE_PROMPT): ChatMessage => ({
+  id: `${assistantId}:continue`,
+  role: 'user',
+  parts: [{ type: 'text', text: prompt }],
+  createdAt: Date.now(),
+  status: 'done',
+});
 
 export type SendOptions = {
   attachments?: ChatAttachment[];
@@ -151,7 +187,10 @@ function expirePendingApprovals(list: ChatMessage[]): ChatMessage[] {
     return {
       ...m,
       parts: m.parts.map((p) =>
-        p.type === 'tool-call' && p.approval === 'pending' ? { ...p, approval: 'denied' as const, state: 'denied' as const } : p,
+        // Approved ones still waiting for another answer never ran either.
+        p.type === 'tool-call' && (p.approval === 'pending' || (p.approval === 'approved' && p.state === 'running'))
+          ? { ...p, approval: 'denied' as const, state: 'denied' as const }
+          : p,
       ),
     };
   });
@@ -239,26 +278,63 @@ export function useChat(options: UseChatOptions): UseChatResult {
     updateMessage(target, (m) => applyChunks(m, chunks));
   }, [updateMessage]);
 
-  const run = useCallback(
-    async (history: ChatMessage[], assistantId: string) => {
-      const controller = new AbortController();
-      controllerRef.current = controller;
-      setStatus('streaming');
-      setError(undefined);
-      pendingRef.current = [];
-      pendingTargetRef.current = assistantId;
+  const presenceRef = useRef<AppPresence | null>(null);
+  const presence = (presenceRef.current ??= createAppPresence());
+
+  /** Stream one request into the message. Resolves with what went wrong, if anything. */
+  const streamOnce = useCallback(
+    async (request: ChatMessage[], outer: AbortSignal): Promise<{ failure?: Error; lost?: boolean }> => {
+      const { transport, tools, backgroundRecovery = true } = optionsRef.current;
+      const inner = new AbortController();
+      const forward = () => inner.abort();
+      if (outer.aborted) inner.abort();
+      else outer.addEventListener('abort', forward, { once: true });
+
+      const tripsBefore = presence.trips();
+      const startedAway = presence.isAway();
+      let chunks = 0;
+      let stalled = false;
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
+      const stopWatching = !backgroundRecovery
+        ? undefined
+        : presence.onReturn((awayMs) => {
+            if (awayMs < MIN_AWAY_MS) return;
+            const seen = chunks;
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = setTimeout(
+              () => {
+                // Still silent: the connection died without an error. (A server tool may just be slow, so leave those alone.)
+                const target = messagesRef.current.find((m) => m.id === pendingTargetRef.current);
+                const working = target?.parts.some((p) => p.type === 'tool-call' && p.state === 'running' && !p.runsInApp);
+                if (chunks !== seen || working || presence.isAway()) return;
+                stalled = true;
+                inner.abort();
+              },
+              (typeof backgroundRecovery === 'object' ? backgroundRecovery.stallAfterMs : undefined) ?? 8000,
+            );
+          });
 
       let failure: Error | undefined;
       try {
-        const stream = optionsRef.current.transport({
-          messages: history,
-          signal: controller.signal,
+        const definitions = appToolDefinitions(tools);
+        const stream = transport({
+          messages: request,
+          signal: inner.signal,
           ...(modelRef.current ? { model: modelRef.current } : {}),
+          ...(definitions ? { tools: definitions } : {}),
         });
-        for await (const chunk of stream) {
-          if (controller.signal.aborted) break;
+        // Stop waiting as soon as it's aborted, even if the transport doesn't watch the signal.
+        const aborted = new Promise<undefined>((resolve) => inner.signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+        const iterator = stream[Symbol.asyncIterator]();
+        while (!inner.signal.aborted) {
+          const step = await Promise.race([iterator.next(), aborted]);
+          if (!step) void Promise.resolve(iterator.return?.(undefined)).catch(() => {});
+          if (!step || step.done || inner.signal.aborted) break;
+          const chunk = step.value;
+          chunks++;
           if (chunk.type === 'error') {
             failure = new Error(chunk.message);
+            void Promise.resolve(iterator.return?.(undefined)).catch(() => {});
             break;
           }
           pendingRef.current.push(chunk);
@@ -269,11 +345,130 @@ export function useChat(options: UseChatOptions): UseChatResult {
           }
         }
       } catch (e) {
-        if (!controller.signal.aborted) failure = e instanceof Error ? e : new Error(String(e));
+        if (!inner.signal.aborted) failure = e instanceof Error ? e : new Error(String(e));
+      } finally {
+        outer.removeEventListener('abort', forward);
+        stopWatching?.();
+        if (stallTimer) clearTimeout(stallTimer);
+      }
+      if (outer.aborted) return { failure };
+      if (stalled) return { failure: new Error('Network request failed'), lost: true };
+      const wentAway = startedAway || presence.trips() !== tripsBefore;
+      return { failure, lost: !!failure && wentAway && isNetworkError(failure.message) };
+    },
+    [flush, presence],
+  );
+
+  /** Run the app's own tools the reply is waiting for. 'waiting': the user has to approve something first. */
+  const runAppTools = useCallback(
+    async (assistantId: string, signal: AbortSignal): Promise<'none' | 'ran' | 'waiting'> => {
+      const current = () => messagesRef.current.find((m) => m.id === assistantId);
+      const patch = (id: string, fields: Partial<ToolCallPart>) =>
+        updateMessage(assistantId, (m) => ({
+          ...m,
+          parts: m.parts.map((p) => (p.type === 'tool-call' && p.id === id ? { ...p, ...fields } : p)),
+        }));
+      let ran = false;
+      const calls = readyAppCalls(current() ?? ({ parts: [] } as unknown as ChatMessage));
+      const allowed: ToolCallPart[] = [];
+      // Ask about every call that needs it first, so all the cards show at once.
+      for (const call of calls) {
+        const tool = optionsRef.current.tools?.[call.name];
+        const label = call.label ?? toolText(tool?.label, call.args);
+        if (label && !call.label) patch(call.id, { label });
+        let ask = false;
+        if (tool && call.approval !== 'approved') {
+          try {
+            ask = typeof tool.needsApproval === 'function' ? await tool.needsApproval(call.args ?? {}) : !!tool.needsApproval;
+          } catch {
+            ask = true; // when in doubt, ask
+          }
+        }
+        if (signal.aborted) return 'none';
+        if (ask) patch(call.id, { state: 'awaiting-approval', approval: 'pending', approvalMessage: toolText(tool?.approvalMessage, call.args) });
+        else allowed.push(call);
+      }
+      // One at a time: two permission prompts can't be on screen together.
+      for (const call of allowed) {
+        const outcome = await executeAppTool(optionsRef.current.tools?.[call.name], call, signal);
+        if (signal.aborted) return 'none';
+        patch(call.id, 'error' in outcome ? { state: 'error', error: outcome.error } : { state: 'done', result: outcome.result });
+        ran = true;
+      }
+      if (current()?.parts.some((p) => p.type === 'tool-call' && p.approval === 'pending')) return 'waiting';
+      return ran ? 'ran' : 'none';
+    },
+    [updateMessage],
+  );
+
+  const run = useCallback(
+    async (history: ChatMessage[], assistantId: string) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      controllerRef.current = controller;
+      setStatus('streaming');
+      setError(undefined);
+      pendingRef.current = [];
+      pendingTargetRef.current = assistantId;
+      const current = () => messagesRef.current.find((m) => m.id === assistantId);
+      const flushNow = () => {
+        if (pendingTargetRef.current === assistantId) flush();
+      };
+
+      // The conversation before this reply's latest state (which goes last when the reply is resumed).
+      const base = history[history.length - 1]?.id === assistantId ? history.slice(0, -1) : history;
+      let request = history;
+      let failure: Error | undefined;
+      let retries = 0; // recovery attempts since anything new arrived
+
+      for (let round = 0; ; ) {
+        // Tools the user just approved run before the first request; others when the model asks for them.
+        const tools = await runAppTools(assistantId, signal);
+        const message = current();
+        if (signal.aborted || !message || tools === 'waiting') break;
+        if (tools === 'none' && round > 0) break; // the reply is complete
+        if (round >= MAX_TOOL_ROUNDS) {
+          failure = new Error('The assistant kept asking for tools without answering.');
+          break;
+        }
+        if (tools === 'ran') request = [...base, message];
+        round++;
+
+        // One request, sent again if the phone drops it while the app is in the background.
+        while (true) {
+          const before = current();
+          if (!before) break;
+          const result = await streamOnce(request, signal);
+          flushNow();
+          failure = result.failure;
+          const now = current();
+          if (!failure || signal.aborted || !now) break;
+          if (madeProgress(before, now)) retries = 0;
+          const recover = optionsRef.current.backgroundRecovery !== false;
+          const lost = result.lost || (retries > 0 && isNetworkError(failure.message));
+          if (!recover || !lost || retries >= MAX_RECOVERIES) break;
+          const plan = planRecovery(before, now);
+          if (plan.kind === 'give-up') break;
+          if (plan.kind === 'complete') {
+            failure = undefined;
+            break;
+          }
+          await presence.whenBack(signal);
+          await pause(RECOVERY_DELAYS[retries] ?? 0, signal);
+          retries++;
+          if (signal.aborted) break;
+          updateMessage(assistantId, () => plan.message);
+          if (plan.kind === 'continue') {
+            const earlier = history.filter((m) => m.id !== assistantId && m.id !== `${assistantId}:continue`);
+            request = [...earlier, plan.message, continueInstruction(assistantId, optionsRef.current.continuePrompt)];
+          }
+        }
+        if (failure || signal.aborted) break;
       }
 
-      if (pendingTargetRef.current === assistantId) flush();
-      const stopped = controller.signal.aborted && !failure;
+      flushNow();
+      const stopped = signal.aborted;
+      if (stopped) failure = undefined;
       updateMessage(assistantId, (m) => {
         const settled = settleReasoning(settleToolCalls(m, failure ? 'error' : 'done'));
         return failure
@@ -286,10 +481,10 @@ export function useChat(options: UseChatOptions): UseChatResult {
       setStatus(failure ? 'error' : 'idle');
       setError(failure);
       if (failure) optionsRef.current.onError?.(failure);
-      const finished = messagesRef.current.find((m) => m.id === assistantId);
+      const finished = current();
       if (finished && !failure) optionsRef.current.onFinish?.(finished);
     },
-    [flush, updateMessage],
+    [flush, updateMessage, streamOnce, runAppTools, presence],
   );
 
   const send = useCallback(
@@ -462,13 +657,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
     const resumed: ChatMessage = { ...rest, status: 'streaming' };
     commit([...list.slice(0, -1), resumed]);
     // The instruction rides along with this request only; the chat itself doesn't show it.
-    const instruction: ChatMessage = {
-      id: `${resumed.id}:continue`,
-      role: 'user',
-      parts: [{ type: 'text', text: optionsRef.current.continuePrompt ?? DEFAULT_CONTINUE_PROMPT }],
-      createdAt: Date.now(),
-      status: 'done',
-    };
+    const instruction = continueInstruction(resumed.id, optionsRef.current.continuePrompt);
     void run([...list.slice(0, -1), resumed, instruction], resumed.id);
   }, [commit, run]);
 
@@ -540,11 +729,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
 
   useEffect(() => {
     mountedRef.current = true;
+    const stopPresence = presence.start();
     return () => {
+      stopPresence();
       mountedRef.current = false;
       controllerRef.current?.abort();
     };
-  }, []);
+  }, [presence]);
 
   return {
     messages,

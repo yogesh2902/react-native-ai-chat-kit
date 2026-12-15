@@ -1,5 +1,5 @@
 /**
- * Signed resume tokens for tool approvals. When a tool needs the user's OK the
+ * Signed resume tokens for paused replies. When a tool needs the user's OK, or runs in the app, the
  * server pauses the reply and hands the app a token holding the reply so far
  * (in the provider's own format) and the calls waiting for a decision. The app
  * sends it back with Approve / Deny; the HMAC signature means a client can't
@@ -15,7 +15,7 @@ export type ResumeState = {
   turns: unknown[];
   /** Calls from that turn that already ran (they didn't need approval). */
   done: ToolOutput[];
-  /** Calls waiting for the user's decision. */
+  /** Calls waiting for the user's decision, or (`app: true`) for the app to run them. */
   pending: ToolCallRequest[];
   /** Steps used so far, so a paused reply keeps its step budget. */
   steps: number;
