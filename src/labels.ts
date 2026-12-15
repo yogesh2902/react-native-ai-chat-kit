@@ -110,6 +110,22 @@ export type ChatLabels = {
   noPreview: string;
 
   // Model picker
+  /** Name of a chart without a title. */
+  chart: string;
+  /** While the model is still writing the chart. */
+  drawingChart: string;
+  showTable: string;
+  showChart: string;
+  /** The small parts of a pie chart, added up. */
+  chartOther: string;
+  /** Under the sum in the middle of a pie chart. */
+  chartTotal: string;
+
+  /** The floating chat button (ChatLauncher). */
+  openChat: string;
+  closeChat: string;
+  unreadMessages: (count: number) => string;
+
   chooseModel: string;
   currentModel: (name: string) => string;
 
@@ -260,6 +276,17 @@ export const defaultLabels: ChatLabels = {
   closeDocument: 'Close document',
   openIn: 'Open in…',
   noPreview: "This file can't be previewed here. Use Open in… to view it in another app.",
+
+  chart: 'Chart',
+  drawingChart: 'Drawing chart…',
+  showTable: 'Show as table',
+  showChart: 'Show chart',
+  chartOther: 'Other',
+  chartTotal: 'Total',
+
+  openChat: 'Open chat',
+  closeChat: 'Close chat',
+  unreadMessages: (count) => (count === 1 ? '1 new message' : `${count} new messages`),
 
   chooseModel: 'Choose model',
   currentModel: (name) => `Model: ${name}`,

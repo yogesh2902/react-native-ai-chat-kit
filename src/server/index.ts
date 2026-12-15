@@ -17,13 +17,14 @@ import {
   type ProviderConfig,
   type ProviderMessage,
   type ProviderName,
+  type ToolDefinition,
 } from '../providers';
 import { createSSEDecoder } from '../transports/parsers';
 import type { ChatChunk } from '../types';
 import type { ChatUsage } from '../types';
 import { loadMcpTools, type McpServerConfig } from './mcp';
 import { signResumeState, verifyResumeToken, type ResumeState } from './resume';
-import { createTurnCollector, toolResultTurns, type ToolCallRequest, type ToolOutput } from './turns';
+import { appToolOutput, createTurnCollector, DECLINED, toolResultTurns, type ToolCallRequest, type ToolOutput } from './turns';
 import { addUsage, checkRateLimit, createUsageMeter, type RateLimitOptions } from './usage';
 
 export { loadMcpTools, resetMcpCache } from './mcp';
@@ -142,6 +143,12 @@ export type ChatHandlerOptions = ProviderConfig & {
    * tools with `needsApproval`) show in the app automatically.
    */
   tools?: Record<string, ChatTool>;
+  /**
+   * Let the model use tools that run inside the app (`useChat({ tools })`), like the phone's location or
+   * calendar. `true` accepts every tool the app offers; a list of names accepts only those. Default false.
+   * The app describes these tools and reports their results, so treat both as user input.
+   */
+  appTools?: boolean | string[];
   /** Most model calls in one reply when using tools (each round of tool calls is a step). Default 8. */
   maxSteps?: number;
   /**
@@ -175,6 +182,32 @@ export type ChatHandlerOptions = ProviderConfig & {
 };
 
 type Json = Record<string, unknown>;
+
+const MAX_APP_TOOLS = 64;
+const MAX_APP_TOOL_CHARS = 64_000;
+
+/** The app's own tools from the request body: checked, limited to the allowed names, and never replacing a server tool. */
+function readAppTools(body: unknown, allowed: ChatHandlerOptions['appTools']): ToolDefinition[] | string {
+  const raw = (body as Json | null)?.tools;
+  if (!allowed || raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_APP_TOOLS) return `tools must be an array of at most ${MAX_APP_TOOLS} tools.`;
+  if (JSON.stringify(raw).length > MAX_APP_TOOL_CHARS) return 'The tool descriptions are too long.';
+  const out = new Map<string, ToolDefinition>();
+  for (const t of raw) {
+    const name = (t as Json | null)?.name;
+    const description = (t as Json | null)?.description;
+    const parameters = (t as Json | null)?.parameters;
+    if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name) || typeof description !== 'string') {
+      return 'Each tool needs a name (letters, digits, _ or -) and a description.';
+    }
+    if (parameters !== undefined && (!parameters || typeof parameters !== 'object' || Array.isArray(parameters))) {
+      return `The parameters of tool "${name}" must be a JSON Schema object.`;
+    }
+    if (Array.isArray(allowed) && !allowed.includes(name)) continue;
+    out.set(name, { name, description, ...(parameters ? { parameters: parameters as Record<string, unknown> } : {}) });
+  }
+  return [...out.values()];
+}
 
 function corsHeaders(cors: ChatHandlerOptions['cors']): Record<string, string> {
   if (cors === false) return {};
@@ -232,11 +265,15 @@ function readMessages(body: unknown): IncomingMessage[] | string {
         if (typeof id !== 'string' || typeof name !== 'string') return 'Each tool call needs an id and a name.';
         const approval = (c as Json).approval;
         const resumeToken = (c as Json).resumeToken;
+        const result = (c as Json).result;
+        const error = (c as Json).error;
         toolCalls.push({
           id,
           name,
           ...(approval === 'approved' || approval === 'denied' || approval === 'pending' ? { approval } : {}),
           ...(typeof resumeToken === 'string' ? { resumeToken } : {}),
+          ...(result !== undefined ? { result } : {}),
+          ...(typeof error === 'string' && error ? { error } : {}),
         });
       }
     }
@@ -250,11 +287,22 @@ function readMessages(body: unknown): IncomingMessage[] | string {
   return out;
 }
 
-type ClientToolCall = { id: string; name: string; approval?: 'approved' | 'denied' | 'pending'; resumeToken?: string };
+type ClientToolCall = {
+  id: string;
+  name: string;
+  approval?: 'approved' | 'denied' | 'pending';
+  resumeToken?: string;
+  /** For tools that ran in the app. Only used for calls the signed token says run there. */
+  result?: unknown;
+  error?: string;
+};
 type IncomingMessage = ProviderMessage & { toolCalls?: ClientToolCall[] };
 
 const encoder = new TextEncoder();
 const sse = (chunk: ChatChunk) => encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`);
+/** Around every reply, so the app can tell a finished one from a dropped connection. JSON like every other event. */
+const STREAM_START = encoder.encode('data: {"type":"start"}\n\n');
+const STREAM_END = encoder.encode('data: {"type":"end"}\n\n');
 
 /** Create a request handler that streams replies from the configured provider. */
 export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandlerOptions)): ChatHandler {
@@ -289,6 +337,12 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
 
     const maxChars = config.maxMessageChars ?? 32_000;
     if (parsed.some((m) => m.content.length > maxChars)) return jsonError(413, `A message is longer than ${maxChars} characters.`, cors);
+    const answerChars = (c: ClientToolCall) => (c.error?.length ?? 0) + (c.result === undefined ? 0 : JSON.stringify(c.result).length);
+    if (parsed.some((m) => m.toolCalls?.some((c) => answerChars(c) > maxChars))) {
+      return jsonError(413, `A tool result is longer than ${maxChars} characters.`, cors);
+    }
+    const offered = readAppTools(body, config.appTools);
+    if (typeof offered === 'string') return jsonError(400, offered, cors);
     const attachmentBytes = parsed.reduce(
       (sum, m) => sum + (m.attachments ?? []).reduce((s2, a) => s2 + Math.floor((a.data.length * 3) / 4), 0),
       0,
@@ -296,9 +350,9 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     const maxBytes = config.maxAttachmentBytes ?? 15 * 1024 * 1024;
     if (attachmentBytes > maxBytes) return jsonError(413, `Attachments exceed ${Math.round(maxBytes / 1024 / 1024)} MB.`, cors);
 
-    // A reply paused for tool approval comes back as its last message, with the user's decisions.
+    // A reply paused for an approval or an app tool comes back as its last message, with the decisions and results.
     const last = parsed[parsed.length - 1];
-    const resuming = config.tools && last?.role === 'assistant' && last.toolCalls?.some((c) => c.resumeToken) ? last : undefined;
+    const resuming = last?.role === 'assistant' && last.toolCalls?.some((c) => c.resumeToken) ? last : undefined;
     const history = resuming ? parsed.slice(0, -1) : parsed;
 
     let messages: ProviderMessage[] = (config.allowClientSystemMessages ? history : history.filter((m) => m.role !== 'system'))
@@ -307,9 +361,9 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     if (config.transformMessages) messages = await config.transformMessages(messages, request);
     if (!messages.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
 
-    // Continuing a reply paused for approval doesn't count as a new reply.
-    if (config.rateLimit && !resuming) {
-      const limited = await checkRateLimit(config.rateLimit, request);
+    // Continuing a paused reply doesn't count as a new reply (it has its own, wider limit).
+    if (config.rateLimit) {
+      const limited = await checkRateLimit(config.rateLimit, request, resuming ? Math.max(1, config.maxSteps ?? 8) : undefined);
       if (limited) {
         return new Response(JSON.stringify({ error: limited.message }), {
           status: 429,
@@ -323,8 +377,9 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     let tools = config.tools;
     if (config.mcpServers?.length) tools = { ...(await loadMcpTools(config.mcpServers, config.fetch ?? fetch)), ...(config.tools ?? {}) };
     if (config.quickReplies) tools = { [QUICK_REPLIES_TOOL]: quickRepliesTool, ...(tools ?? {}) };
-    if (tools && Object.keys(tools).length) {
-      return toolLoopResponse({ config: { ...config, model, tools }, messages, request, resuming, cors });
+    const appTools = offered.filter((t) => !Object.prototype.hasOwnProperty.call(tools ?? {}, t.name));
+    if (resuming || appTools.length || (tools && Object.keys(tools).length)) {
+      return toolLoopResponse({ config: { ...config, model, tools }, appTools, messages, request, resuming, cors });
     }
     const upstreamRequest = buildProviderRequest({ ...config, model }, messages);
     const doFetch = config.fetch ?? fetch;
@@ -370,6 +425,9 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     // Provider SSE in → this kit's SSE out. Cancellation (user tapped Stop) flows back to the provider.
     const stream = upstream.body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) {
+          controller.enqueue(STREAM_START);
+        },
         transform(bytes, controller) {
           emit(decoder.push(textDecoder.decode(bytes, { stream: true })), controller);
         },
@@ -377,6 +435,7 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
           emit(decoder.push(textDecoder.decode()), controller);
           emit(decoder.end(), controller);
           await reportUsage(config, model, meter.result(), 1, request, (chunk) => controller.enqueue(sse(chunk)));
+          controller.enqueue(STREAM_END);
         },
       }),
     );
@@ -442,7 +501,7 @@ async function reportUsage(
 
 // ---------------------------------------------------------------------------
 // Tool loop: call the model, run the tools it asks for, feed the results back,
-// repeat until it answers. Tools that need approval pause the reply.
+// repeat until it answers. Tools that need approval, or that run in the app, pause the reply.
 
 const SSE_HEADERS = {
   'Content-Type': 'text/event-stream; charset=utf-8',
@@ -461,14 +520,19 @@ const callText = <Args>(value: string | ((args: Args) => string) | undefined, ar
 
 function toolLoopResponse(input: {
   config: ChatHandlerOptions;
+  appTools: ToolDefinition[];
   messages: ProviderMessage[];
   request: Request;
   resuming: IncomingMessage | undefined;
   cors: Record<string, string>;
 }): Response {
-  const { config, messages, request, resuming, cors } = input;
+  const { config, appTools, messages, request, resuming, cors } = input;
   const tools = config.tools ?? {};
-  const definitions = Object.entries(tools).map(([name, t]) => ({ name, description: t.description, parameters: t.parameters }));
+  const definitions: ToolDefinition[] = [
+    ...Object.entries(tools).map(([name, t]) => ({ name, description: t.description, parameters: t.parameters })),
+    ...appTools,
+  ];
+  const runsInApp = new Set(appTools.map((t) => t.name));
   const maxSteps = Math.max(1, config.maxSteps ?? 8);
   const secret = config.toolSecret ?? `react-native-ai-chat-kit:tools:${config.apiKey}`;
   const doFetch = config.fetch ?? fetch;
@@ -479,6 +543,7 @@ function toolLoopResponse(input: {
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      controller.enqueue(STREAM_START);
       const send = (chunk: ChatChunk) => {
         try {
           controller.enqueue(sse(chunk));
@@ -520,21 +585,17 @@ function toolLoopResponse(input: {
           const token = [...(resuming.toolCalls ?? [])].reverse().find((c) => c.resumeToken)?.resumeToken ?? '';
           const state = await verifyResumeToken(token, secret);
           if (!state || state.provider !== config.provider) {
-            send({ type: 'error', message: 'This approval has expired. Ask again to continue.' });
+            send({ type: 'error', message: 'This request has expired. Ask again to continue.' });
             return;
           }
-          const decisions = new Map((resuming.toolCalls ?? []).map((c) => [c.id, c.approval]));
+          const answers = new Map((resuming.toolCalls ?? []).map((c) => [c.id, c]));
           const outputs: ToolOutput[] = [...state.done];
           for (const call of state.pending) {
-            if (decisions.get(call.id) === 'approved') outputs.push(await run(call));
-            else {
-              outputs.push({
-                id: call.id,
-                name: call.name,
-                output: 'The user declined this action. Do not run it; ask what they would like instead.',
-                ...(call.providerId ? { providerId: call.providerId } : {}),
-              });
-            }
+            const answer = answers.get(call.id);
+            const ids = { id: call.id, name: call.name, ...(call.providerId ? { providerId: call.providerId } : {}) };
+            if (call.app) outputs.push({ ...ids, ...appToolOutput(answer) });
+            else if (answer?.approval === 'approved') outputs.push(await run(call));
+            else outputs.push({ ...ids, output: DECLINED });
           }
           turns = [...state.turns, ...toolResultTurns(config.provider, outputs)];
           steps = state.steps;
@@ -626,16 +687,25 @@ function toolLoopResponse(input: {
           for (const call of toolCalls) {
             const tool = tools[call.name];
             send({ type: 'tool-call-start', id: call.id, name: call.name, label: callText(tool?.label, call.args), args: call.args });
+            if (runsInApp.has(call.name)) {
+              waiting.push({ ...call, app: true });
+              continue;
+            }
             const ask = tool?.needsApproval;
             const needs = typeof ask === 'function' ? await ask(call.args as never, context(call.id)) : !!ask;
             if (needs) waiting.push(call);
           }
-          for (const call of toolCalls) if (!waiting.includes(call)) outputs.push(await run(call));
+          const paused = new Set(waiting.map((c) => c.id));
+          for (const call of toolCalls) if (!paused.has(call.id)) outputs.push(await run(call));
 
           if (waiting.length) {
             const state: ResumeState = { v: 1, provider: config.provider, turns, done: outputs, pending: waiting, steps };
             const resumeToken = await signResumeState(state, secret);
             for (const call of waiting) {
+              if (call.app) {
+                send({ type: 'app-tool-call', id: call.id, name: call.name, args: call.args, resumeToken });
+                continue;
+              }
               const tool = tools[call.name];
               send({
                 type: 'tool-approval-request',
@@ -647,7 +717,7 @@ function toolLoopResponse(input: {
                 resumeToken,
               });
             }
-            break; // the app continues the reply once the user decides
+            break; // the app continues the reply once it has every decision and result
           }
           turns = [...turns, ...toolResultTurns(config.provider, outputs)];
         }
@@ -660,6 +730,7 @@ function toolLoopResponse(input: {
         request.signal?.removeEventListener('abort', onAbort);
         if (callsMade) await reportUsage(config, config.model, usage, callsMade, request, send).catch(() => {});
         try {
+          controller.enqueue(STREAM_END);
           controller.close();
         } catch {
           /* already closed */
@@ -694,6 +765,8 @@ const KEY_FALLBACK: Record<ProviderName, string> = {
  * - `AI_REASONING` (optional): true | low | medium | high, to stream the model's reasoning
  * - `AI_WEB_SEARCH` (optional): true, to let the model search the web and cite sources
  * - `AI_QUICK_REPLIES` (optional): true, to let the model offer answers as buttons
+ * - `AI_CHARTS` (optional): true, to let the model answer with charts
+ * - `AI_APP_TOOLS` (optional): true, or comma-separated names, to let the model use the app's own tools
  * - `AI_PROMPT_CACHING` (optional): false, to turn off Claude prompt caching (on by default)
  * - `CHAT_ACCESS_TOKEN` (optional): require `Authorization: Bearer <token>` from the app
  */
@@ -714,8 +787,16 @@ export function chatOptionsFromEnv(env: Env): ChatHandlerOptions {
     webSearch: /^(1|true|yes|on)$/i.test(env.AI_WEB_SEARCH ?? '') || undefined,
     promptCaching: /^(0|false|no|off)$/i.test(env.AI_PROMPT_CACHING ?? '') ? false : undefined,
     quickReplies: /^(1|true|yes|on)$/i.test(env.AI_QUICK_REPLIES ?? '') || undefined,
+    charts: /^(1|true|yes|on)$/i.test(env.AI_CHARTS ?? '') || undefined,
+    appTools: readAppToolNames(env.AI_APP_TOOLS),
     authorize: token ? (req) => req.headers.get('authorization') === `Bearer ${token}` : undefined,
   };
+}
+
+function readAppToolNames(value: string | undefined): ChatHandlerOptions['appTools'] {
+  const v = (value ?? '').trim();
+  if (!v || /^(0|false|no|off)$/i.test(v)) return undefined;
+  return /^(1|true|yes|on)$/i.test(v) || v.split(',').map((n) => n.trim()).filter(Boolean);
 }
 
 function readReasoning(value: string | undefined): ChatHandlerOptions['reasoning'] {

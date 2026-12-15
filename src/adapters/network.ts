@@ -48,5 +48,5 @@ export function createWebNetworkMonitor(): NetworkMonitor {
 
 /** True for errors caused by no connection (as opposed to e.g. a 401 from the server). */
 export function isNetworkError(message?: string): boolean {
-  return !!message && /network request failed|failed to fetch|network ?error|internet connection|timed out|could not reach/i.test(message);
+  return !!message && /network request failed|failed to fetch|load failed|network ?error|internet connection|network connection|connection (was )?lost|connection abort|timed out|could not reach/i.test(message);
 }

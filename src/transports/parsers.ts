@@ -85,6 +85,19 @@ export const parseNative: StreamParser = (data) => {
             },
           ]
         : [];
+    case 'app-tool-call':
+      return obj.id && obj.name
+        ? [
+            {
+              type: 'app-tool-call',
+              id: String(obj.id),
+              name: String(obj.name),
+              label: obj.label,
+              args: obj.args,
+              ...(str(obj.resumeToken) ? { resumeToken: obj.resumeToken } : {}),
+            },
+          ]
+        : [];
     case 'finish':
       return FINISH_REASONS.includes(obj.reason) ? [{ type: 'finish', reason: obj.reason }] : [];
     case 'quick-replies':

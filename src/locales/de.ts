@@ -96,6 +96,17 @@ export const germanLabels: ChatLabels = {
   openIn: 'Öffnen in…',
   noPreview: 'Für diese Datei ist hier keine Vorschau möglich. Nutze „Öffnen in…“, um sie in einer anderen App anzusehen.',
 
+  chart: 'Diagramm',
+  drawingChart: 'Diagramm wird gezeichnet…',
+  showTable: 'Als Tabelle anzeigen',
+  showChart: 'Diagramm anzeigen',
+  chartOther: 'Sonstige',
+  chartTotal: 'Gesamt',
+
+  openChat: 'Chat öffnen',
+  closeChat: 'Chat schließen',
+  unreadMessages: (count) => (count === 1 ? '1 neue Nachricht' : `${count} neue Nachrichten`),
+
   chooseModel: 'Modell wählen',
   currentModel: (name) => `Modell: ${name}`,
 

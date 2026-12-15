@@ -3,6 +3,7 @@ import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from
 import { useChatLabels } from '../labels';
 import { StreamingMarkdown } from '../markdown/StreamingMarkdown';
 import { fontStyle, useChatTheme, withAlpha } from '../theme';
+import { replaceCharts } from '../charts/spec';
 import { getMessageText, type ChatMessage } from '../types';
 import type { ChatFeedbackHandler, ChatLayout, ChatStyles, MessageAction, MessageRenderers, TypingIndicatorStyle } from './customization';
 import { FadeIn, usePressScale } from './animations';
@@ -430,7 +431,7 @@ function MessageBubbleImpl({
               />
             ) : null}
             {onCopyMessage && getMessageText(message) ? (
-              <Action kind={actionsStyle} icon="⧉" label={labels.copy} onPress={() => onCopyMessage(getMessageText(message))} />
+              <Action kind={actionsStyle} icon="⧉" label={labels.copy} onPress={() => onCopyMessage(replaceCharts(getMessageText(message)))} />
             ) : null}
             {inlineActions?.map((action) => (
               <Action

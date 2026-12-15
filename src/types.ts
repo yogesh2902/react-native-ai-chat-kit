@@ -1,3 +1,5 @@
+import type { ToolDefinition } from './providers';
+
 export type ChatRole = 'user' | 'assistant' | 'system';
 
 export type ToolCallState = 'running' | 'done' | 'error' | 'awaiting-approval' | 'denied';
@@ -23,6 +25,8 @@ export type ToolCallPart = {
    * so the server can continue the reply. Apps don't need to read it.
    */
   resumeToken?: string;
+  /** This tool runs in the app (`useChat({ tools })`), not on the server. */
+  runsInApp?: boolean;
 };
 
 export type ImagePart = {
@@ -191,6 +195,11 @@ export type ChatChunk =
    * Approve / Deny; the choice is sent back with the conversation and the reply continues.
    */
   | { type: 'tool-approval-request'; id: string; name: string; label?: string; args?: unknown; message?: string; resumeToken?: string }
+  /**
+   * The model wants to run one of the app's own tools (`useChat({ tools })`). The stream ends here;
+   * the app runs the tool and sends the conversation again with the result on the tool part.
+   */
+  | { type: 'app-tool-call'; id: string; name: string; label?: string; args?: unknown; resumeToken?: string }
   /** Follow-up prompts to show as chips under the reply. */
   | { type: 'suggestions'; suggestions: string[] }
   /**
@@ -217,6 +226,8 @@ export type TransportRequest = {
   signal: AbortSignal;
   /** The model picked in the model picker (`useChat({ model })`), if any. */
   model?: string;
+  /** Tools the app can run (`useChat({ tools })`): name, description and JSON Schema. */
+  tools?: ToolDefinition[];
 };
 
 /** A transport turns a conversation into a stream of chunks. */

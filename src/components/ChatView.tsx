@@ -18,12 +18,13 @@ import {
 import { ChatLabelsContext, mergeLabels, useChatLabels, type ChatLabelsOverrides } from '../labels';
 import { isRTLLanguage, labelsForLanguage, type ChatLanguage } from '../locales';
 import { fontStyle, useChatTheme } from '../theme';
+import { replaceCharts } from '../charts/spec';
 import { toSpeakableText } from '../markdown/plainText';
 import { isNetworkError } from '../adapters/network';
 import { getMessageText, type ChatAttachment, type ChatMessage, type ChatSource, type FilePart, type ReplyReference } from '../types';
 import { canContinue, toReplyReference, type SendOptions } from '../useChat';
 import { expandCommand, matchCommand, type ChatCommand } from '../commands';
-import { CodeBlockOptionsContext, MarkdownFeaturesContext, type CodeBlockOptions, type MarkdownFeatures, type MathOptions } from '../markdown/StreamingMarkdown';
+import { CodeBlockOptionsContext, MarkdownFeaturesContext, type CodeBlockOptions, type ChartOptions, type MarkdownFeatures, type MathOptions } from '../markdown/StreamingMarkdown';
 import { ImageViewer } from './ImageViewer';
 import { DocumentViewer, type DocumentViewerAdapter } from './DocumentViewer';
 import { VoiceMode } from './VoiceMode';
@@ -121,6 +122,12 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * because `$` is common in normal text. Pass `{ render }` to use your own math renderer.
    */
   math?: boolean | MathOptions;
+  /**
+   * Draw ```chart blocks in replies as bar, line and pie charts. Default true; `false` shows them as code.
+   * Pass `{ colors }` to recolor them or `{ render }` to use your own chart library. Turn on `charts` in the
+   * server handler (or `createProviderTransport`) so the model knows it can draw.
+   */
+  charts?: boolean | ChartOptions;
   /** Tapping an image in a message. Defaults to the built-in full-screen viewer (`imageViewer={false}` turns it off). */
   onImagePress?: (uri: string, alt?: string) => void;
   imageViewer?: boolean;
@@ -347,6 +354,7 @@ function ChatViewInner({
   editAnyMessage = false,
   selectBranch,
   math = false,
+  charts = true,
   onImagePress,
   imageViewer = true,
   commands,
@@ -611,9 +619,15 @@ function ChatViewInner({
     [onFilePress, documentPreview],
   );
   const mathRender = typeof math === 'object' ? math.render : undefined;
+  const chartRender = typeof charts === 'object' ? charts.render : undefined;
+  const chartColors = typeof charts === 'object' ? charts.colors : undefined;
   const markdownFeatures = useMemo<MarkdownFeatures>(
-    () => ({ math: math ? { render: mathRender } : undefined, onImagePress: handleImagePress }),
-    [!!math, mathRender, handleImagePress], // eslint-disable-line react-hooks/exhaustive-deps
+    () => ({
+      math: math ? { render: mathRender } : undefined,
+      charts: charts === false ? false : { render: chartRender, colors: chartColors },
+      onImagePress: handleImagePress,
+    }),
+    [!!math, mathRender, charts === false, chartRender, chartColors, handleImagePress], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const handleSelectBranch = useCallback(
@@ -765,7 +779,7 @@ function ChatViewInner({
   );
   const menuItems: MessageMenuItem[] = useMemo(() => {
     if (!menuMessage) return [];
-    const text = getMessageText(menuMessage);
+    const text = replaceCharts(getMessageText(menuMessage)); // charts copy as tables
     const items: MessageMenuItem[] = [];
     if (allowReply && menuMessage.status !== 'streaming') items.push({ key: 'reply', icon: '↩\uFE0E', label: labels.reply, onPress: () => startReply(menuMessage) });
     if (onCopyMessage && text) items.push({ key: 'copy', icon: '⧉', label: labels.copy, onPress: () => onCopyMessage(text) });

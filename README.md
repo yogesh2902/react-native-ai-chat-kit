@@ -103,6 +103,10 @@ Finished on `main`, not on npm yet. Sections and options marked _(coming in 0.6.
 - 🗣️ **Read aloud as it streams**: speech starts at the first sentence, in voice mode and with `autoSpeak`.
 - 💸 **Prompt caching**: the server caches the conversation with Claude, so long chats cost much less.
 - 👎 **Feedback to your server**: thumbs up/down with a reason ("Too long", "Not accurate"…) sent to your backend.
+- 📱 **Phone tools**: the AI can use the phone itself (location, calendar, contacts, or any function in your app), with Approve / Deny first.
+- 📈 **Charts in replies**: bar, line and pie charts drawn in the chat, with no extra packages.
+- 🔄 **Background recovery**: switch apps in the middle of a reply and it finishes when you come back, instead of showing an error.
+- 💬 **Floating chat button**: a support-style button that opens the chat over any screen, with an unread badge.
 
 ## Install
 
@@ -177,6 +181,8 @@ Copy-paste templates for Next.js, Cloudflare and plain Node, plus an `env.exampl
 | `AI_MODEL` | e.g. `claude-sonnet-5-5` |
 | `AI_SYSTEM_PROMPT` | optional: the assistant's instructions |
 | `AI_BASE_URL` | optional: an OpenAI-compatible API |
+| `AI_CHARTS` | optional: `true` lets the model answer with charts _(coming in 0.6.0)_ |
+| `AI_APP_TOOLS` | optional: `true`, or names separated by commas, lets the model use the app's phone tools (see below) _(coming in 0.6.0)_ |
 | `CHAT_ACCESS_TOKEN` | optional: require `Authorization: Bearer <token>` from the app |
 
 **3. Point the app at it:**
@@ -610,6 +616,120 @@ import { createFeedbackSender } from 'react-native-ai-chat-kit';
 | **Feedback reasons** | `feedbackReasons` (`true`, your own list, or `false`) | After 👎 a sheet asks why. The reason is passed to `onFeedback(message, rating, reason)` and saved as `message.ratingReason`. Closing the sheet sends the 👎 without a reason. Translated in all 9 languages. |
 | **Feedback to your server** | `createFeedbackSender({ url, headers })` | An `onFeedback` that posts `{ feedback: { messageId, rating, reason, text, model } }`. The server handler's `onFeedback` receives it. |
 
+## Phone tools _(coming in 0.6.0)_
+
+Let the AI use the phone your app runs on. "What's near me?" reads the location, "Add dinner on Friday at 8" creates a calendar event, and your own functions work the same way.
+
+```tsx
+import * as Location from 'expo-location';
+import * as Calendar from 'expo-calendar';
+import * as Contacts from 'expo-contacts';
+import { createExpoDeviceTools, defineAppTool, useChat } from 'react-native-ai-chat-kit';
+
+const tools = {
+  // Ready-made. Pass only the modules you want.
+  ...createExpoDeviceTools({ Location, Calendar, Contacts }),
+
+  // Your own: anything your app can do.
+  open_order: defineAppTool<{ id: string }>({
+    description: "Open one of the user's orders in the app",
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    label: 'Opening your order',
+    execute: ({ id }) => {
+      router.push(`/orders/${id}`);
+      return 'Opened.';
+    },
+  }),
+};
+
+const chat = useChat({ transport, tools });
+```
+
+With the ready-made server, also allow them there (they are off by default):
+
+```ts
+createChatHandler({
+  // …
+  appTools: true, // or a list: ['get_location', 'open_order']
+});
+```
+
+| Ready-made tool | Needs | Asks first |
+| --- | --- | --- |
+| `get_location` | `expo-location` | yes |
+| `list_calendar_events`, `create_calendar_event` | `expo-calendar` | yes |
+| `get_current_time` | `expo-calendar` (so "tomorrow at 5" means the right day) | no |
+| `search_contacts` | `expo-contacts` | yes |
+
+- **Asking first.** `needsApproval: true` (or a function of the arguments) shows Approve / Deny with your `approvalMessage`. The ready-made tools ask in the chat, then the phone shows its own permission prompt. Your own tools run without asking unless you set it.
+- **Permissions.** Each Expo module needs its permission text in `app.json` (`expo-location`, `expo-calendar` and `expo-contacts` have config plugins), then a new build.
+- **Privacy.** A tool's result goes to your server and to the AI provider, because the model has to read it. Say so in your privacy policy, and return only what the model needs.
+- **Security.** The app describes these tools and reports their results, so treat both as user input: never let an app tool's result decide something like a refund. Use [server tools](#tools-on-the-server-ai-agents) for that. If an app tool and a server tool share a name, the server's wins.
+- If a tool throws, the model is told why and can answer accordingly. Stop cancels it (`signal`).
+- It also works without a server, through `createProviderTransport`. Your own backend gets the tool list as `tools` in the request; start a call with `data: {"type":"app-tool-call","id":"1","name":"get_location","args":{}}` and the app sends the conversation back with the result.
+
+## Charts in replies _(coming in 0.6.0)_
+
+Turn charts on where the model is called, and it can answer with a bar, line or pie chart when that is easier to read than text:
+
+```ts
+createChatHandler({ /* … */ charts: true }); // or AI_CHARTS=true, or createProviderTransport({ …, charts: true })
+```
+
+The app draws them with plain React Native views, so there is nothing else to install. Tap or drag on a bar or line chart to read exact values, or switch to a table with the button in the corner. Charts follow the light or dark theme and right-to-left layouts, and screen readers get the numbers.
+
+The model writes a small code block, which any backend can send too:
+
+````md
+```chart
+{"type":"line","title":"Visitors","labels":["Jan","Feb","Mar"],"series":[{"name":"Goa","values":[92000,84000,71000]}]}
+```
+````
+
+`type` is `bar`, `line` or `pie`; `unit` (like `"$"` or `"%"`) is optional. A block that isn't a valid chart shows as code. On `ChatView`, `charts={{ colors }}` recolors them, `charts={{ render }}` uses your own chart library, and `charts={false}` turns them off.
+
+## Background recovery _(coming in 0.6.0)_
+
+Phones cut an app's connections soon after the user switches away. If that happens during a reply, the chat notices when the user comes back and finishes the answer in the same message. It's on by default.
+
+```tsx
+useChat({ transport, backgroundRecovery: false }); // turn it off
+useChat({ transport, backgroundRecovery: { stallAfterMs: 12000 } }); // wait longer before treating a silent connection as dead (default 8000)
+```
+
+- If nothing had arrived yet, the same question is sent again. If part of the answer is there, the model is asked to continue from that point, so it costs one more request and the wording can differ slightly from what it would have been.
+- A reply that was using a server tool when the connection dropped is not retried, so nothing is booked or paid for twice. The user sees the error and decides.
+- After three attempts without progress it shows the normal error with Retry. If the connection drops while the app is open, the user sees the error with Retry and Continue right away.
+- **Your own backend:** phones sometimes report a dropped connection as a normal end. OpenAI, Anthropic, Gemini and AI SDK streams say when they're done, so a cut is noticed. If you send this kit's own events, start with `data: {"type":"start"}` and finish with `data: {"type":"end"}` (the ready-made server does).
+
+## Floating chat button _(coming in 0.6.0)_
+
+Add a chat to an app you already have. Put this once at the root, next to your navigation:
+
+```tsx
+import { ChatLauncher, useChat } from 'react-native-ai-chat-kit';
+
+const chat = useChat({ transport });
+
+<ChatLauncher {...chat} title="Support" subtitle="Replies right away" topInset={insets.top} bottomInset={insets.bottom} />;
+```
+
+Tapping the button opens the chat as a sheet (a card in the corner on tablets and web). Swipe the heading down, tap ✕ or press Back to close it. A reply that finishes while it's closed shows as a number on the button, and text the user was typing is kept.
+
+It takes every `ChatView` prop, plus:
+
+| Prop | Description |
+| --- | --- |
+| `title`, `subtitle` | Heading of the sheet |
+| `position` | `'right'` (default) or `'left'` |
+| `offset` | `{ bottom, side }`: distance from the edges, e.g. to sit above a tab bar |
+| `icon`, `buttonStyle` | Your own icon or button style |
+| `renderButton` | Your own button; gets `{ open, unread, onPress }` |
+| `open`, `onOpenChange` | Open and close it from your code |
+| `topInset` | Safe area at the top |
+
+For a badge on your own button or tab, use `useUnreadReplies(chat.messages, isOpen)`.
+
 ## Chat history (previous conversations)
 
 Swap `useChat` for `useChatSessions` and every conversation is saved automatically. Users can reopen any past chat and keep talking: new replies get that chat's full history as context.
@@ -660,6 +780,8 @@ function Assistant() {
 | `keepReplyVersions` | `boolean` | Keep earlier answers when regenerating (default `true`). |
 | `keepEditBranches` | `boolean` | Keep the original when a message is edited, as a branch (default `true`). |
 | `continuePrompt` | `string` | The hidden instruction sent when the user taps Continue. |
+| `tools` | `AppTools` | Tools the model can use that run in the app _(coming in 0.6.0)_ |
+| `backgroundRecovery` | `boolean \| { stallAfterMs }` | Finish replies cut off while the app was in the background (default `true`) _(coming in 0.6.0)_ |
 
 Returns `{ messages, status, isStreaming, error, send, stop, retry, regenerate, continueReply, selectVersion, selectBranch, respondToTool, flushQueue, clear, setMessages, rateMessage, editMessage, deleteMessage, model, setModel }`.
 
@@ -708,6 +830,7 @@ Spread `useChat()` into it, plus:
 | `quickReplies` | Show answer buttons the AI offers (default `true`) _(coming in 0.6.0)_ |
 | `autoSpeak` | Read new replies aloud as they stream (with `speech`) _(coming in 0.6.0)_ |
 | `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) _(coming in 0.6.0)_ |
+| `charts` | Draw charts in replies (default `true`); `{ colors }` or `{ render }` to customize _(coming in 0.6.0)_ |
 | `renderMessage` | Render messages yourself |
 | `bottomInset`, `keyboardVerticalOffset` | Safe-area and header offsets |
 
@@ -730,7 +853,7 @@ const myTransport: ChatTransport = async function* ({ messages, signal }) {
 
 ### Building blocks
 
-Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
+Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart` and `ChatLauncher` _(coming in 0.6.0)_, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
 
 ```tsx
 <StreamingMarkdown streaming={isStreaming}>{text}</StreamingMarkdown>
@@ -755,7 +878,7 @@ npm run typecheck
 npm run build     # emits lib/
 ```
 
-**Live check against the real APIs.** Runs a plain reply, a tool call, an approval round trip and usage reporting against each provider you have a key for (a handful of small requests each):
+**Live check against the real APIs.** Runs a plain reply, a tool call, an approval round trip, a phone tool, a chart and usage reporting against each provider you have a key for (a handful of small requests each):
 
 ```sh
 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... npm run live-check

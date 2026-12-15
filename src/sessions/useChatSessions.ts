@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChat, type UseChatOptions, type UseChatResult } from '../useChat';
+import { settleReasoning, settleToolCalls } from '../applyChunk';
 import type { ChatMessage } from '../types';
 import { exportChat, messagesContain, type ExportOptions } from './export';
 import { derivePreview, deriveTitle, toMeta, type ChatSession, type ChatSessionMeta, type ChatStore } from './store';
@@ -53,7 +54,7 @@ const defaultSessionId = () => `chat_${Date.now().toString(36)}${Math.random().t
 /** A message still marked as streaming when saved was interrupted; store it as stopped. */
 function normalize(messages: ChatMessage[], keepAttachmentData: boolean): ChatMessage[] {
   return messages.map((m) => {
-    let next = m.status === 'streaming' ? { ...m, status: 'stopped' as const } : m;
+    let next = m.status === 'streaming' ? { ...settleReasoning(settleToolCalls(m, 'error')), status: 'stopped' as const } : m;
     if (!keepAttachmentData && next.parts.some((p) => (p.type === 'image' || p.type === 'file') && p.base64)) {
       next = { ...next, parts: next.parts.map((p) => ((p.type === 'image' || p.type === 'file') && p.base64 ? { ...p, base64: undefined } : p)) };
     }

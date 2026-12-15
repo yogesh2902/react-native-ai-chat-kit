@@ -95,6 +95,17 @@ export const japaneseLabels: ChatLabels = {
   openIn: '他のアプリで開く…',
   noPreview: 'このファイルはここではプレビューできません。「他のアプリで開く…」から別のアプリで表示してください。',
 
+  chart: 'グラフ',
+  drawingChart: 'グラフを作成中…',
+  showTable: '表で表示',
+  showChart: 'グラフを表示',
+  chartOther: 'その他',
+  chartTotal: '合計',
+
+  openChat: 'チャットを開く',
+  closeChat: 'チャットを閉じる',
+  unreadMessages: (count) => `新着メッセージ ${count} 件`,
+
   chooseModel: 'モデルを選択',
   currentModel: (name) => `モデル：${name}`,
 

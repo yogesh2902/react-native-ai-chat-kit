@@ -1,4 +1,5 @@
-import { getMessageText, type ChatChunk, type ChatMessage, type ChatSource, type ChatTransport, type FinishReason } from '../types';
+import type { ToolDefinition } from '../providers';
+import { getMessageText, type ChatChunk, type ChatMessage, type ChatSource, type ChatTransport, type FinishReason, type ToolCallPart } from '../types';
 
 export type MockStep =
   | { text: string }
@@ -28,6 +29,8 @@ export type MockStep =
         deniedText?: string;
       };
     }
+  /** Call one of the app's own tools (`useChat({ tools })`). `then` gets its result and says how the reply goes on. */
+  | { appTool: { name: string; args?: unknown; then: (call: ToolCallPart) => MockStep[] } }
   /** Follow-up chips shown under the reply. */
   | { suggestions: string[] };
 
@@ -310,7 +313,99 @@ function hotelAnswer(area: string): MockStep[] {
   return [{ text: picks[area] ?? picks.north! }, { text: '\n\nWhen do you want to check in?' }, { quickReplies: ['This weekend', 'Next Friday', 'Pick dates later'] }];
 }
 
+const chartBlock = (spec: unknown) => `\`\`\`chart\n${JSON.stringify(spec)}\n\`\`\`\n\n`;
+
+function visitorsChart(): MockStep[] {
+  return [
+    {
+      text:
+        "Here's how many people visit Goa and Manali through the year (demo numbers):\n\n" +
+        chartBlock({
+          type: 'line',
+          title: 'Visitors by month',
+          labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+          series: [
+            { name: 'Goa', values: [92000, 84000, 71000, 58000, 49000, 27000, 21000, 24000, 33000, 62000, 81000, 104000] },
+            { name: 'Manali', values: [38000, 35000, 42000, 61000, 88000, 93000, 47000, 36000, 44000, 52000, 41000, 57000] },
+          ],
+        }) +
+        'They are near opposites: **Goa peaks in December** and Manali in June. Tap the chart to read a month.',
+    },
+    { suggestions: ['Show my trip budget', 'Compare hotel prices'] },
+  ];
+}
+
+function budgetChart(): MockStep[] {
+  return [
+    {
+      text:
+        'For three days in Goa, plan on about **₹24,000** per person:\n\n' +
+        chartBlock({ type: 'pie', title: 'Trip budget', unit: '₹', labels: ['Hotel', 'Flights', 'Food', 'Activities', 'Scooter & fuel'], series: [{ name: 'Budget', values: [9300, 7200, 3900, 2100, 1500] }] }) +
+        'The hotel is the biggest part, so that is the place to save.',
+    },
+    { suggestions: ['Compare hotel prices', 'Plan a trip to Goa'] },
+  ];
+}
+
+function pricesChart(): MockStep[] {
+  return [
+    {
+      text:
+        "Here's one night at each of the hotels:\n\n" +
+        chartBlock({ type: 'bar', title: 'Price per night', unit: '₹', labels: ['The Hosteller Anjuna', 'Palolem Huts', 'Agonda Cottages', 'Panjim Inn', 'Casa Baga'], series: [{ name: 'Price', values: [1400, 2200, 4800, 5400, 6200] }] }) +
+        '**The Hosteller Anjuna** is the cheapest. Agonda Cottages is the best value right on the beach.',
+    },
+    { suggestions: ['Show my trip budget', 'Visitors by month'] },
+  ];
+}
+
+/** The app switches its own look: no server involved, the tool is a function in the app. */
+function appearanceReply(mode: 'dark' | 'light'): MockStep[] {
+  return [
+    {
+      appTool: {
+        name: 'set_appearance',
+        args: { mode },
+        then: (call) => [
+          { text: call.state === 'done' ? `Done, the app is in **${mode} mode** now. That was a function in this app, called by the assistant.` : "I couldn't change that." },
+          { suggestions: [mode === 'dark' ? 'Turn on light mode' : 'Turn on dark mode', "What's near me?"] },
+        ],
+      },
+    },
+  ];
+}
+
+function nearbyReply(): MockStep[] {
+  return [
+    { text: 'Let me see where you are.\n\n' },
+    {
+      appTool: {
+        name: 'get_location',
+        then: (call) => {
+          if (call.state === 'denied') return [{ text: 'No problem, I can do without. Which town or area are you in?' }];
+          const place = call.result as { latitude?: number; longitude?: number; address?: string } | undefined;
+          if (call.state !== 'done' || !place) return [{ text: `I couldn't get your location (${call.error ?? 'no reason given'}). Which town are you in?` }];
+          const where = place.address ?? `${place.latitude}, ${place.longitude}`;
+          return [
+            { text: `You're at **${where}**. Your phone found that out and you approved sharing it. In a real app, the model would now look up places around you.` },
+            { suggestions: ['Turn on dark mode', 'Plan a trip to Goa'] },
+          ];
+        },
+      },
+    },
+  ];
+}
+
+const missingTool = (name: string): MockStep[] => [
+  { text: `This needs a tool from your app. Pass one called \`${name}\` in \`useChat({ tools })\` and ask me again.` },
+];
+
 function reasoningFor(text: string): string {
+  if (/near me|nearby|where am i/.test(text)) {
+    return '**What they want**\nPlaces around them, so I need to know where they are.\n\n**Plan**\nAsk the phone for its location. They have to approve that.';
+  }
+  if (/(dark|light) (mode|theme)/.test(text)) return '**Action**\nThe app has a tool for this: set_appearance.';
+  if (/chart|graph|visitors|budget|price/.test(text)) return '**Form**\nThese numbers are easier to see than to read, so a chart fits.';
   if (/\bweather|forecast|temperature\b/.test(text)) {
     return '**What they want**\nCurrent weather and the next few days.\n\n**Plan**\nCall get_weather, then summarize and suggest the best beach days.';
   }
@@ -338,7 +433,7 @@ function reasoningFor(text: string): string {
   return '**Reading the question**\nA general greeting, so I should introduce the demo and list what the UI can render.\n\n**Answer shape**\nShort intro, a bullet list, then a nudge to try a tool call.';
 }
 
-function defaultReply(messages: ChatMessage[]): MockStep[] {
+function defaultReply(messages: ChatMessage[], tools: ToolDefinition[] = []): MockStep[] {
   const last = messages[messages.length - 1];
   const withFiles = last ? attachmentReply(last) : null;
   if (withFiles) return withFiles;
@@ -349,6 +444,13 @@ function defaultReply(messages: ChatMessage[]): MockStep[] {
       ? [{ text: STORY_END }, { finish: 'stop' }, { suggestions: ['Write another story', 'Plan a trip to Goa'] }]
       : [{ text: ' …and that is the rest of the answer.' }, { finish: 'stop' }];
   }
+  const has = (name: string) => tools.some((t) => t.name === name);
+  const mode = /\b(dark|light) (mode|theme)\b/.exec(text)?.[1] as 'dark' | 'light' | undefined;
+  if (mode) return has('set_appearance') ? appearanceReply(mode) : missingTool('set_appearance');
+  if (/\b(near me|nearby|where am i)\b/.test(text)) return has('get_location') ? nearbyReply() : missingTool('get_location');
+  if (/\b(budget|costs?|spend)\b/.test(text)) return budgetChart();
+  if (/\bcompare\b.*\bprices\b/.test(text)) return pricesChart();
+  if (/\b(charts?|graphs?|visitors)\b/.test(text)) return visitorsChart();
   if (/\b(story|essay)\b/.test(text)) return storyReply();
   if (/\b(weather|forecast|temperature)\b/.test(text)) return weatherReply();
   if (/^north goa/.test(text)) return hotelAnswer('north');
@@ -377,14 +479,21 @@ export function createMockTransport(options: MockTransportOptions = {}): ChatTra
   const { tokenDelayMs = 18, initialDelayMs = 450 } = options;
   let toolCounter = 0;
 
-  return async function* mockTransport({ messages, signal, model }): AsyncGenerator<ChatChunk> {
+  return async function* mockTransport({ messages, signal, model, tools }): AsyncGenerator<ChatChunk> {
     // Continuing a reply after the user approved or denied a tool.
     const lastMessage = messages[messages.length - 1];
     const resumed = lastMessage?.role === 'assistant' ? lastMessage : undefined;
     const history = resumed ? messages.slice(0, -1) : messages;
-    const script = options.reply ? options.reply(history) : defaultReply(history);
+    const script = options.reply ? options.reply(history) : defaultReply(history, tools);
     let steps: MockStep[] = typeof script === 'string' ? [{ text: script }] : script;
-    if (resumed) {
+    const answered = resumed?.parts.filter((p): p is ToolCallPart => p.type === 'tool-call').at(-1);
+    if (resumed && answered?.runsInApp) {
+      // The app ran one of its tools: go on with what its result leads to.
+      const at = steps.findIndex((s) => 'appTool' in s && s.appTool.name === answered.name);
+      const step = steps[at] as Extract<MockStep, { appTool: unknown }> | undefined;
+      await sleep(initialDelayMs / 2, signal);
+      steps = [{ text: '\n\n' }, ...(step?.appTool.then(answered) ?? []), ...(at === -1 ? [] : steps.slice(at + 1))];
+    } else if (resumed) {
       const decided = [...resumed.parts]
         .reverse()
         .find((p) => p.type === 'tool-call' && (p.approval === 'approved' || p.approval === 'denied'));
@@ -414,7 +523,10 @@ export function createMockTransport(options: MockTransportOptions = {}): ChatTra
     if (!resumed) await sleep(initialDelayMs, signal);
     for (const step of steps) {
       if (signal.aborted) return;
-      if ('suggestions' in step) {
+      if ('appTool' in step) {
+        yield { type: 'app-tool-call', id: `mock_tool_${++toolCounter}`, name: step.appTool.name, args: step.appTool.args ?? {} };
+        return; // the app runs it, then sends the conversation back
+      } else if ('suggestions' in step) {
         yield { type: 'suggestions', suggestions: step.suggestions };
       } else if ('sources' in step) {
         for (const source of step.sources) yield { type: 'source', source };

@@ -1,6 +1,8 @@
+import type { ToolDefinition } from '../providers';
 import type { ChatChunk, ChatMessage, ChatTransport } from '../types';
 import { createAsyncQueue } from './asyncQueue';
 import { createSSEDecoder, parseAuto, type StreamParser } from './parsers';
+import { createEndingWatch } from './ending';
 
 export type SimpleAttachment = { mimeType: string; data: string; name?: string };
 /** A tool call in an assistant message, with the user's decision for tools that needed approval. */
@@ -10,6 +12,9 @@ export type SimpleToolCall = {
   approval?: 'pending' | 'approved' | 'denied';
   /** Hands a paused reply back to the built-in server (see ToolCallPart.resumeToken). */
   resumeToken?: string;
+  /** What one of the app's own tools returned, for the reply that is waiting for it. */
+  result?: unknown;
+  error?: string;
 };
 export type SimpleMessage = {
   role: ChatMessage['role'];
@@ -33,7 +38,8 @@ const SENDABLE = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 
  */
 export function toSimpleMessages(messages: ChatMessage[]): SimpleMessage[] {
   const out: SimpleMessage[] = [];
-  for (const m of messages) {
+  for (const [index, m] of messages.entries()) {
+    const latest = index === messages.length - 1;
     const texts: string[] = [];
     const attachments: SimpleAttachment[] = [];
     const toolCalls: SimpleToolCall[] = [];
@@ -45,6 +51,9 @@ export function toSimpleMessages(messages: ChatMessage[]): SimpleMessage[] {
           name: part.name,
           ...(part.approval ? { approval: part.approval } : {}),
           ...(part.resumeToken ? { resumeToken: part.resumeToken } : {}),
+          // Only the reply waiting for it needs the full result; earlier ones carry a short note below.
+          ...(latest && part.runsInApp && part.result !== undefined ? { result: part.result } : {}),
+          ...(latest && part.runsInApp && part.error ? { error: part.error } : {}),
         });
         // Tell the model what the user decided, and what tools returned, in earlier turns.
         if (part.approval === 'approved' || part.approval === 'denied') texts.push(`\n[Tool "${part.name}" was ${part.approval} by the user.]\n`);
@@ -78,16 +87,19 @@ export function toSimpleMessages(messages: ChatMessage[]): SimpleMessage[] {
   return out;
 }
 
+/** Besides the messages: the picked model and the app's own tools, if any. */
+export type StreamRequestInfo = { model?: string; tools?: ToolDefinition[] };
+
 export type StreamTransportOptions = {
   /** Your backend endpoint. Never call an LLM provider directly with a secret key from a mobile app. */
-  url: string | ((request: { model?: string }) => string);
+  url: string | ((request: StreamRequestInfo) => string);
   method?: 'POST' | 'PUT';
   headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
   /**
-   * Build the request body. Defaults to `{ messages: [{ role, content }], model? }`,
-   * where `model` is the one picked in the model picker (if any).
+   * Build the request body. Defaults to `{ messages: [{ role, content }], model?, tools? }`,
+   * where `model` is the one picked in the model picker and `tools` describes the app's own tools (if any).
    */
-  body?: (messages: ChatMessage[], request: { model?: string }) => unknown;
+  body?: (messages: ChatMessage[], request: StreamRequestInfo) => unknown;
   /**
    * `sse` (default): Server-Sent Events, parsed with `parser`.
    * `text`: a plain text stream where every byte is assistant text.
@@ -106,24 +118,29 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
   const { method = 'POST', format = 'sse', parser = parseAuto } = options;
   const buildBody =
     options.body ??
-    ((messages: ChatMessage[], request: { model?: string }) => ({
+    ((messages: ChatMessage[], request: StreamRequestInfo) => ({
       messages: toSimpleMessages(messages),
       ...(request.model ? { model: request.model } : {}),
+      ...(request.tools?.length ? { tools: request.tools } : {}),
     }));
 
-  return async function* streamTransport({ messages, signal, model }) {
-    const url = typeof options.url === 'function' ? options.url({ model }) : options.url;
+  return async function* streamTransport({ messages, signal, model, tools }) {
+    const url = typeof options.url === 'function' ? options.url({ model, tools }) : options.url;
     const headers =
       typeof options.headers === 'function' ? await options.headers() : options.headers ?? {};
     if (signal.aborted) return;
 
     const queue = createAsyncQueue<ChatChunk>();
     const decoder = createSSEDecoder();
+    const ending = createEndingWatch();
     const xhr = new XMLHttpRequest();
     let seen = 0;
 
     const emit = (events: { event?: string; data: string }[]) => {
-      for (const e of events) for (const chunk of parser(e.data, e.event)) queue.push(chunk);
+      for (const e of events) {
+        ending.see(e.data);
+        for (const chunk of parser(e.data, e.event)) queue.push(chunk);
+      }
     };
 
     const readNew = () => {
@@ -160,7 +177,9 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
       }
       readNew();
       if (format === 'sse') emit(decoder.end());
-      queue.end();
+      // iOS can report a dropped connection as a normal end.
+      if (ending.wasCut()) queue.fail(new Error('Network request failed'));
+      else queue.end();
     };
     xhr.onerror = () => queue.fail(new Error('Network request failed'));
     xhr.ontimeout = () => queue.fail(new Error('Request timed out'));
@@ -171,7 +190,7 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
-    xhr.send(JSON.stringify(buildBody(messages, { model })));
+    xhr.send(JSON.stringify(buildBody(messages, { model, tools })));
 
     try {
       yield* queue;

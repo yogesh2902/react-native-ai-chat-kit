@@ -129,13 +129,18 @@ export function defaultRateLimitKey(request: Request): string {
 // One shared in-memory store, so options rebuilt per request (createChatHandlerFromEnv) still count together.
 const sharedStore = createMemoryRateLimitStore();
 
-/** Undefined when allowed; otherwise the message and seconds until the window resets. */
-export async function checkRateLimit(options: RateLimitOptions, request: Request): Promise<{ message: string; retryAfter: number } | undefined> {
+/**
+ * Undefined when allowed; otherwise the message and seconds until the window resets.
+ * `steps`: for a paused reply being continued. Those don't use up replies, but they are counted
+ * apart with room for that many per reply, so one paused reply can't be replayed without end.
+ */
+export async function checkRateLimit(options: RateLimitOptions, request: Request, steps?: number): Promise<{ message: string; retryAfter: number } | undefined> {
   const store = options.store ?? sharedStore;
   const windowMs = options.windowMs ?? 60 * 60 * 1000;
   const key = options.key ? await options.key(request) : defaultRateLimitKey(request);
-  const { count, resetAt } = await store.hit(`${options.max}/${windowMs}:${key}`, windowMs);
-  if (count <= options.max) return undefined;
+  const max = steps ? options.max * steps : options.max;
+  const { count, resetAt } = await store.hit(`${options.max}/${windowMs}:${key}${steps ? ':continued' : ''}`, windowMs);
+  if (count <= max) return undefined;
   const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
   const minutes = Math.max(1, Math.ceil(retryAfter / 60));
   const message =

@@ -115,6 +115,23 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
       const part: MessagePart = { type: 'tool-call', id: chunk.id, name: chunk.name, label: chunk.label, args: chunk.args, ...fields };
       return { ...message, parts: [...closed, part] };
     }
+    case 'app-tool-call': {
+      const closed = closeReasoning(message.parts, now);
+      const at = closed.findIndex((p) => p.type === 'tool-call' && p.id === chunk.id);
+      const current = closed[at] as Extract<MessagePart, { type: 'tool-call' }> | undefined;
+      const part: MessagePart = {
+        ...(current ?? { type: 'tool-call', id: chunk.id, name: chunk.name }),
+        ...(chunk.label !== undefined ? { label: chunk.label } : {}),
+        ...(chunk.args !== undefined ? { args: chunk.args } : {}),
+        ...(chunk.resumeToken ? { resumeToken: chunk.resumeToken } : {}),
+        state: 'running',
+        runsInApp: true,
+      };
+      const parts = closed.slice();
+      if (at === -1) parts.push(part);
+      else parts[at] = part;
+      return { ...message, parts };
+    }
     case 'tool-call-end': {
       return {
         ...message,
@@ -166,7 +183,8 @@ export function settleToolCalls(message: ChatMessage, state: 'done' | 'error'): 
   return {
     ...message,
     parts: message.parts.map((p) =>
-      p.type === 'tool-call' && p.state === 'running' ? { ...p, state } : p,
+      // An app tool that is still running here was interrupted, so it didn't finish.
+      p.type === 'tool-call' && p.state === 'running' ? { ...p, state: p.runsInApp ? 'error' : state } : p,
     ),
   };
 }

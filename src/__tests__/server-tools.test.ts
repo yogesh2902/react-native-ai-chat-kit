@@ -238,7 +238,7 @@ describe('server tools: approval (Anthropic)', () => {
     });
     expect(execute).not.toHaveBeenCalled();
     expect(provider.fetch).not.toHaveBeenCalled();
-    expect(chunks).toEqual([{ type: 'error', message: 'This approval has expired. Ask again to continue.' }]);
+    expect(chunks).toEqual([{ type: 'error', message: 'This request has expired. Ask again to continue.' }]);
   });
 
   it('decides per call with a needsApproval function', async () => {

@@ -1,5 +1,6 @@
 import { buildProviderRequest, providerParser, validateProviderConfig, type ProviderConfig } from '../providers';
-import type { ChatTransport } from '../types';
+import { appToolOutput, createTurnCollector, toolResultTurns, type ToolCallRequest, type ToolOutput } from '../server/turns';
+import type { ChatMessage, ChatTransport } from '../types';
 import { createStreamTransport, toSimpleMessages } from './stream';
 
 declare const __DEV__: boolean | undefined;
@@ -51,10 +52,78 @@ export function createProviderTransport(options: ProviderTransportOptions): Chat
 
   // The model picker can switch models per chat; the request is rebuilt for whichever model is active.
   const withModel = (model?: string) => (model ? { ...config, model } : config);
-  return createStreamTransport({
-    url: ({ model }) => buildProviderRequest(withModel(model), []).url,
+  const base = {
+    url: ({ model }: { model?: string }) => buildProviderRequest(withModel(model), []).url,
     headers: buildProviderRequest(config, []).headers,
+  };
+  const parse = providerParser(config.provider);
+  const plain = createStreamTransport({
+    ...base,
     body: (messages, { model }) => buildProviderRequest(withModel(model), toSimpleMessages(messages)).body,
-    parser: providerParser(config.provider),
+    parser: parse,
+  });
+
+  return async function* providerTransport(request) {
+    const { messages, signal, tools } = request;
+    const last = messages[messages.length - 1];
+    const paused = last?.role === 'assistant' ? readPaused(last) : undefined;
+    if (!tools?.length && !paused) {
+      yield* plain(request);
+      return;
+    }
+
+    // The app's own tools: remember the model's turn, let the app run the calls, then send the results back.
+    const history = paused ? messages.slice(0, -1) : messages;
+    const turns = paused ? [...paused.turns, ...toolResultTurns(config.provider, toolOutputs(paused.calls, last!))] : [];
+    const steps = paused?.steps ?? 0;
+    const collector = createTurnCollector(config.provider);
+    const stream = createStreamTransport({
+      ...base,
+      body: (_messages, { model }) =>
+        buildProviderRequest(withModel(model), toSimpleMessages(history), {
+          tools: tools ?? [],
+          continuation: turns,
+          ...(steps >= MAX_STEPS - 1 ? { toolChoice: 'none' as const } : {}),
+        }).body,
+      parser: (data, event) => {
+        if (data !== '[DONE]') collector.push(data);
+        return parse(data, event);
+      },
+    });
+    for await (const chunk of stream(request)) {
+      yield chunk;
+      if (chunk.type === 'error') return;
+    }
+    if (signal.aborted) return;
+    const { assistant, toolCalls } = collector.finish();
+    if (!toolCalls.length) return;
+    const resumeToken = LOCAL_TOKEN + JSON.stringify({ turns: [...turns, assistant], calls: toolCalls, steps: steps + 1 } satisfies Paused);
+    for (const call of toolCalls) yield { type: 'app-tool-call', id: call.id, name: call.name, args: call.args, resumeToken };
+  };
+}
+
+/** Most model calls in one reply when the app's tools are used. */
+const MAX_STEPS = 8;
+const LOCAL_TOKEN = 'local:';
+type Paused = { turns: unknown[]; calls: ToolCallRequest[]; steps: number };
+
+/** The state of a reply waiting for app tools. It stays on the device (no server here), so it isn't signed. */
+function readPaused(message: ChatMessage): Paused | undefined {
+  for (const part of [...message.parts].reverse()) {
+    if (part.type !== 'tool-call' || !part.resumeToken?.startsWith(LOCAL_TOKEN)) continue;
+    try {
+      return JSON.parse(part.resumeToken.slice(LOCAL_TOKEN.length)) as Paused;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function toolOutputs(calls: ToolCallRequest[], message: ChatMessage): ToolOutput[] {
+  return calls.map((call) => {
+    const part = message.parts.find((p) => p.type === 'tool-call' && p.id === call.id);
+    const answer = part?.type === 'tool-call' ? part : undefined;
+    return { id: call.id, name: call.name, ...(call.providerId ? { providerId: call.providerId } : {}), ...appToolOutput(answer) };
   });
 }

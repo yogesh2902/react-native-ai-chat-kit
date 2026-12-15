@@ -62,7 +62,10 @@
     "voice",
     "attachments",
     "speech-to-text",
-    "server"
+    "server",
+    "charts",
+    "ai-agent",
+    "chat-widget"
   ],
   "peerDependencies": {
     "react": ">=18.0.0",

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * Live check: runs the server handler against the real OpenAI, Claude and Gemini APIs
- * to confirm streaming, tool calls, approvals and usage work end to end.
+ * to confirm streaming, tool calls, approvals, phone tools, charts and usage work end to end.
  *
  *   npm run build
  *   ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... node scripts/live-check.mjs
  *
- * Only providers with a key set are checked. Each check makes 3–5 small requests.
+ * Only providers with a key set are checked. Each check makes about 8 small requests.
  * Override models with ANTHROPIC_MODEL / OPENAI_MODEL / GEMINI_MODEL.
  */
 import { createRequire } from 'node:module';
@@ -14,6 +14,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { createChatHandler, defineTool } = require('../lib/cjs/server/index.js');
 const { parseNative } = require('../lib/cjs/transports/parsers.js');
+const { parseChart } = require('../lib/cjs/charts/spec.js');
 
 const PROVIDERS = [
   { provider: 'anthropic', key: process.env.ANTHROPIC_API_KEY, model: process.env.ANTHROPIC_MODEL ?? 'claude-opus-5-5' },
@@ -26,9 +27,9 @@ const pass = (s) => console.log(`  ${color(32, '✓')} ${s}`);
 const fail = (s) => console.log(`  ${color(31, '✗')} ${s}`);
 const info = (s) => console.log(`  ${color(33, '•')} ${s}`);
 
-async function ask(handler, messages) {
+async function ask(handler, messages, extra = {}) {
   const res = await handler(
-    new Request('http://localhost/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages }) }),
+    new Request('http://localhost/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, ...extra }) }),
   );
   const text = await res.text();
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
@@ -54,6 +55,8 @@ async function check({ provider, key, model }) {
     onUsage: (u) => usage.push(u),
     sendUsage: true,
     quickReplies: true,
+    appTools: true,
+    charts: true,
     tools: {
       get_weather: defineTool({
         description: 'Get the current weather for a city.',
@@ -112,6 +115,26 @@ async function check({ provider, key, model }) {
     const holds = ran.filter((r) => r.startsWith('hold_seat'));
     if (holds.length !== 1) throw new Error(`hold_seat ran ${holds.length} times`);
     return `${holds[0]} → ${JSON.stringify(second.text.trim().slice(0, 60))}`;
+  });
+
+  await step('phone tool', async () => {
+    const extra = { tools: [{ name: 'get_location', description: "Get the user's current location from their phone." }] };
+    const user = { role: 'user', content: 'Which city am I in right now? Use my location.' };
+    const first = await ask(handler, [user], extra);
+    const call = first.chunks.find((c) => c.type === 'app-tool-call');
+    if (!call) throw new Error(`the app wasn't asked to run it; replied: ${first.text.slice(0, 80)}`);
+    const answer = { id: call.id, name: call.name, result: { city: 'Panaji', region: 'Goa' }, resumeToken: call.resumeToken };
+    const second = await ask(handler, [user, { role: 'assistant', content: first.text, toolCalls: [answer] }], extra);
+    if (!/panaji|goa/i.test(second.text)) throw new Error(`answer didn't use the result: ${second.text.slice(0, 80)}`);
+    return `${call.name} → ${JSON.stringify(second.text.trim().slice(0, 60))}`;
+  });
+
+  await step('chart', async () => {
+    const { text } = await ask(handler, [{ role: 'user', content: 'Show a bar chart of my sales: Jan 120, Feb 90, Mar 140.' }]);
+    const block = /```chart\s*\n([\s\S]*?)```/.exec(text)?.[1];
+    const chart = block && parseChart(block);
+    if (!chart) throw new Error(`no chart that can be drawn: ${text.slice(0, 120)}`);
+    return `${chart.type}, ${chart.labels.join(' / ')}`;
   });
 
   // Whether the model offers buttons is its choice, so this one is informational.

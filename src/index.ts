@@ -2,6 +2,22 @@
 export { useChat, toReplyReference, allVersions, allBranches, canContinue, DEFAULT_CONTINUE_PROMPT } from './useChat';
 export type { UseChatOptions, UseChatResult, SendOptions } from './useChat';
 
+export { useUnreadReplies } from './useUnreadReplies';
+export type { RecoveryOptions } from './recovery';
+
+// Tools that run on the phone
+export { defineAppTool } from './appTools';
+export type { AppTool, AppTools, AppToolContext } from './appTools';
+export { createExpoDeviceTools } from './adapters/deviceTools';
+export type { ExpoDeviceToolsOptions } from './adapters/deviceTools';
+
+// Charts in replies
+export { Chart } from './charts/Chart';
+export type { ChartProps } from './charts/Chart';
+export { CHART_COLORS } from './charts/colors';
+export { CHART_INSTRUCTIONS, parseChart, chartToMarkdown, formatChartValue } from './charts/spec';
+export type { ChartSpec, ChartSeries, ChartType } from './charts/spec';
+
 // Conversation history
 export { useChatSessions } from './sessions/useChatSessions';
 export type { UseChatSessionsOptions, UseChatSessionsResult } from './sessions/useChatSessions';
@@ -75,6 +91,8 @@ export { createNetInfoMonitor, createWebNetworkMonitor, isNetworkError } from '.
 export type { ThemeProps } from './components/ChatThemeProvider';
 export { ChatView } from './components/ChatView';
 export type { ChatViewProps } from './components/ChatView';
+export { ChatLauncher } from './components/ChatLauncher';
+export type { ChatLauncherProps, LauncherButtonProps } from './components/ChatLauncher';
 export { MessageBubble } from './components/MessageBubble';
 export type { MessageBubbleProps } from './components/MessageBubble';
 export { Composer } from './components/Composer';
@@ -84,7 +102,7 @@ export type { ToolCallCardProps } from './components/ToolCallCard';
 export { TypingIndicator } from './components/TypingIndicator';
 export type { TypingIndicatorProps } from './components/TypingIndicator';
 export { StreamingMarkdown, CodeBlockOptionsContext, MarkdownFeaturesContext, lightCodeColors } from './markdown/StreamingMarkdown';
-export type { StreamingMarkdownProps, CodeBlockOptions, MathOptions, MarkdownFeatures } from './markdown/StreamingMarkdown';
+export type { StreamingMarkdownProps, CodeBlockOptions, MathOptions, ChartOptions, MarkdownFeatures } from './markdown/StreamingMarkdown';
 export { texToUnicode } from './markdown/math';
 
 // Transports
@@ -93,12 +111,12 @@ export { createFeedbackSender } from './transports/feedback';
 export type { FeedbackSenderOptions } from './transports/feedback';
 export { createStreamingSpeaker } from './speech/streamingSpeaker';
 export type { StreamingSpeaker, StreamingSpeakerOptions } from './speech/streamingSpeaker';
-export type { StreamTransportOptions, SimpleMessage, SimpleAttachment, SimpleToolCall } from './transports/stream';
+export type { StreamTransportOptions, StreamRequestInfo, SimpleMessage, SimpleAttachment, SimpleToolCall } from './transports/stream';
 export { createMockTransport, tokenize } from './transports/mock';
 export { createProviderTransport } from './transports/provider';
 export type { ProviderTransportOptions } from './transports/provider';
 export { buildProviderRequest, PROVIDERS } from './providers';
-export type { ProviderConfig, ProviderName, ProviderMessage } from './providers';
+export type { ProviderConfig, ProviderName, ProviderMessage, ToolDefinition } from './providers';
 export type { MockStep, MockTransportOptions } from './transports/mock';
 export { parseAuto, parseNative, parseOpenAI, parseAnthropic, parseAISDK, parseGemini, createSSEDecoder, toFinishReason } from './transports/parsers';
 export type { StreamParser, SSEEvent } from './transports/parsers';

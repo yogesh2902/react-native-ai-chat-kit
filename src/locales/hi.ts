@@ -98,6 +98,17 @@ export const hindiLabels: ChatLabels = {
   openIn: 'इसमें खोलें…',
   noPreview: 'इस फ़ाइल का प्रीव्यू यहाँ नहीं दिख सकता। इसे किसी दूसरे ऐप में देखने के लिए "इसमें खोलें…" का इस्तेमाल करें।',
 
+  chart: 'चार्ट',
+  drawingChart: 'चार्ट बन रहा है…',
+  showTable: 'टेबल में देखें',
+  showChart: 'चार्ट देखें',
+  chartOther: 'अन्य',
+  chartTotal: 'कुल',
+
+  openChat: 'चैट खोलें',
+  closeChat: 'चैट बंद करें',
+  unreadMessages: (count) => (count === 1 ? '1 नया संदेश' : `${count} नए संदेश`),
+
   chooseModel: 'मॉडल चुनें',
   currentModel: (name) => `मॉडल: ${name}`,
 

@@ -15,6 +15,8 @@ export type ToolCallRequest = {
   args: unknown;
   /** Gemini: the provider's own call id, if it sent one (needed when answering). */
   providerId?: string;
+  /** Runs in the app, which sends the result back. */
+  app?: true;
 };
 
 export type ToolOutput = { id: string; name: string; output: unknown; isError?: boolean; providerId?: string };
@@ -161,6 +163,19 @@ export function createTurnCollector(provider: ProviderName): TurnCollector {
 }
 
 const asText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value ?? null));
+
+/** What the model is told when the user taps Deny. */
+export const DECLINED = 'The user declined this action. Do not run it; ask what they would like instead.';
+
+/** What the model gets back for a tool that ran in the app. */
+export function appToolOutput(
+  answer: { approval?: string; result?: unknown; error?: string } | undefined,
+): Pick<ToolOutput, 'output' | 'isError'> {
+  if (answer?.approval === 'denied') return { output: DECLINED };
+  if (answer?.error) return { output: `Error: ${answer.error}`, isError: true };
+  if (answer?.result === undefined) return { output: 'Error: The app did not return a result.', isError: true };
+  return { output: answer.result };
+}
 
 /** The turn(s) that hand tool results back to the model. */
 export function toolResultTurns(provider: ProviderName, outputs: ToolOutput[]): unknown[] {

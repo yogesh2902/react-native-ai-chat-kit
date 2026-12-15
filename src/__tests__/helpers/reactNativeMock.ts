@@ -81,6 +81,7 @@ export const Animated = {
   sequence: animation,
   parallel: animation,
   delay: animation,
+  add: (a: unknown) => a,
 };
 export const Easing = { out: (f: unknown) => f, in: (f: unknown) => f, inOut: (f: unknown) => f, cubic: () => 0, quad: () => 0, ease: () => 0 };
 
@@ -91,6 +92,21 @@ export const StyleSheet = {
   absoluteFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
 };
 export const Platform = { OS: 'ios', select: (o: Record<string, unknown>) => o.ios ?? o.native ?? o.default };
+/** Tests send the app away and back with `AppState.go('background')` / `AppState.go('active')`. */
+export const AppState = {
+  currentState: 'active',
+  listeners: new Set<(state: string) => void>(),
+  addEventListener(_event: string, listener: (state: string) => void) {
+    this.listeners.add(listener);
+    return { remove: () => void this.listeners.delete(listener) };
+  },
+  go(state: string) {
+    this.currentState = state;
+    for (const listener of [...this.listeners]) listener(state);
+  },
+};
+export const BackHandler = { addEventListener: () => ({ remove: () => {} }) };
+export const useWindowDimensions = () => ({ width: 390, height: 844, scale: 3, fontScale: 1 });
 export const I18nManager = { isRTL: false };
 export const StatusBar = { currentHeight: 24 };
 export const Keyboard = { addListener: () => ({ remove: () => {} }), dismiss: () => {} };
