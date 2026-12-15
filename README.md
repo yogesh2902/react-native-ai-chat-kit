@@ -90,12 +90,6 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 📎 **Images & documents** with automatic image optimization, plus 🎙 **voice input** and 🔊 **read-aloud**.
 - 🔑 **Connect any AI in one line**: OpenAI, Claude or Gemini, plus a ready-made secure server.
 - 🗂️ **Chat history**: saved conversations you can reopen and continue, with a ready-made history screen.
-- 🧪 **Mock transport** for demos, tests and building UI without an API key.
-
-### Coming in 0.6.0
-
-Finished on `main`, not on npm yet. Sections and options marked _(coming in 0.6.0)_ below need this version.
-
 - 🎨 **Your own tool cards**: render a tool's result as a real component (a weather card, a list of flights) with `toolRenderers`.
 - 🔌 **MCP tools**: plug remote MCP servers into the built-in server; their tools work like your own, approvals included.
 - 📊 **Usage and limits**: token counts per reply (`onUsage`) and per-user rate limits on the server.
@@ -107,6 +101,7 @@ Finished on `main`, not on npm yet. Sections and options marked _(coming in 0.6.
 - 📈 **Charts in replies**: bar, line and pie charts drawn in the chat, with no extra packages.
 - 🔄 **Background recovery**: switch apps in the middle of a reply and it finishes when you come back, instead of showing an error.
 - 💬 **Floating chat button**: a support-style button that opens the chat over any screen, with an unread badge.
+- 🧪 **Mock transport** for demos, tests and building UI without an API key.
 
 ## Install
 
@@ -181,8 +176,8 @@ Copy-paste templates for Next.js, Cloudflare and plain Node, plus an `env.exampl
 | `AI_MODEL` | e.g. `claude-sonnet-5-5` |
 | `AI_SYSTEM_PROMPT` | optional: the assistant's instructions |
 | `AI_BASE_URL` | optional: an OpenAI-compatible API |
-| `AI_CHARTS` | optional: `true` lets the model answer with charts _(coming in 0.6.0)_ |
-| `AI_APP_TOOLS` | optional: `true`, or names separated by commas, lets the model use the app's phone tools (see below) _(coming in 0.6.0)_ |
+| `AI_CHARTS` | optional: `true` lets the model answer with charts |
+| `AI_APP_TOOLS` | optional: `true`, or names separated by commas, lets the model use the app's phone tools (see below) |
 | `CHAT_ACCESS_TOKEN` | optional: require `Authorization: Bearer <token>` from the app |
 
 **3. Point the app at it:**
@@ -228,9 +223,9 @@ export const POST = createChatHandler({
 - Use `toolCallId` as an idempotency key for side effects, so a retried request can't book twice.
 - The signing key defaults to one derived from your API key; set `toolSecret` to choose your own.
 - Thinking blocks (Claude) and thought signatures (Gemini) are kept across tool steps, so reasoning models work too.
-- `toModel: (result) => …` _(coming in 0.6.0)_ gives the model a shorter version of a result (to save tokens) while the app's card still gets all of it.
+- `toModel: (result) => …` gives the model a shorter version of a result (to save tokens) while the app's card still gets all of it.
 
-#### MCP servers _(coming in 0.6.0)_
+#### MCP servers
 
 Use the tools of any remote MCP server (Streamable HTTP) as if you'd written them:
 
@@ -250,7 +245,7 @@ createChatHandler({
 - `tools: ['search', 'get_item']` offers only some of a server's tools; `prefix` avoids name clashes between servers. Your own `tools` win on a clash.
 - The tool list is cached for 5 minutes (`cacheMs`). A server that's down is skipped and logged, so the chat keeps working.
 
-#### Quick replies, prompt caching and feedback _(coming in 0.6.0)_
+#### Quick replies, prompt caching and feedback
 
 ```ts
 createChatHandler({
@@ -265,7 +260,7 @@ createChatHandler({
 - **Prompt caching** sends Claude a cache marker that moves forward with the conversation, so each follow-up re-reads earlier turns at about a tenth of the price. `onUsage` shows `cachedInputTokens` and `cacheWriteTokens`. Set `promptCaching: false` (or `AI_PROMPT_CACHING=false`) to turn it off.
 - **Feedback** posted by the app's `createFeedbackSender` arrives at the same endpoint; `authorize` still applies. Without `onFeedback`, feedback requests get a 404.
 
-#### Usage and rate limits _(coming in 0.6.0)_
+#### Usage and rate limits
 
 ```ts
 createChatHandler({
@@ -573,7 +568,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 | **Continue generating** | `allowContinue` (default `true`) | A **▶ Continue** button appears under a reply that was cut off by the token limit, stopped, or interrupted by an error. The rest is added to the same message. `useChat({ continuePrompt })` changes the hidden instruction; `canContinue(message)` tells you when it applies. Works with every provider (the server and the parsers report why a reply ended as a `finish` event). |
 | **Fast long chats** | `pageSize` (default `40`, `false` to turn off) | Long conversations show the newest messages; older pages load as you scroll up (or tap *Show earlier messages*). The window is anchored, so new replies don't push away what you're reading. Tapping a quote of an older message loads it. |
 
-## Your own tool cards _(coming in 0.6.0)_
+## Your own tool cards
 
 Show a tool's result as a real component instead of the built-in "✓ Done" card. Map tool names to components:
 
@@ -594,7 +589,7 @@ function WeatherCard({ args, result, state, defaultCard, send }: ToolRendererPro
 
 Each renderer gets `args`, `result`, `state`, `error`, the `message`, `respond(approved)` for tools waiting for approval (build your own Approve / Deny), `send(text)` to send a message as the user (e.g. when they tap an option), and `defaultCard`. Return `undefined` to use the built-in card. It works with any transport: the server, your own backend, or the mock (try "What's the weather in Goa?").
 
-## Quick replies, read-aloud while streaming, feedback _(coming in 0.6.0)_
+## Quick replies, read-aloud while streaming, feedback
 
 ```tsx
 import { createFeedbackSender } from 'react-native-ai-chat-kit';
@@ -616,7 +611,7 @@ import { createFeedbackSender } from 'react-native-ai-chat-kit';
 | **Feedback reasons** | `feedbackReasons` (`true`, your own list, or `false`) | After 👎 a sheet asks why. The reason is passed to `onFeedback(message, rating, reason)` and saved as `message.ratingReason`. Closing the sheet sends the 👎 without a reason. Translated in all 9 languages. |
 | **Feedback to your server** | `createFeedbackSender({ url, headers })` | An `onFeedback` that posts `{ feedback: { messageId, rating, reason, text, model } }`. The server handler's `onFeedback` receives it. |
 
-## Phone tools _(coming in 0.6.0)_
+## Phone tools
 
 Let the AI use the phone your app runs on. "What's near me?" reads the location, "Add dinner on Friday at 8" creates a calendar event, and your own functions work the same way.
 
@@ -668,7 +663,7 @@ createChatHandler({
 - If a tool throws, the model is told why and can answer accordingly. Stop cancels it (`signal`).
 - It also works without a server, through `createProviderTransport`. Your own backend gets the tool list as `tools` in the request; start a call with `data: {"type":"app-tool-call","id":"1","name":"get_location","args":{}}` and the app sends the conversation back with the result.
 
-## Charts in replies _(coming in 0.6.0)_
+## Charts in replies
 
 Turn charts on where the model is called, and it can answer with a bar, line or pie chart when that is easier to read than text:
 
@@ -688,7 +683,7 @@ The model writes a small code block, which any backend can send too:
 
 `type` is `bar`, `line` or `pie`; `unit` (like `"$"` or `"%"`) is optional. A block that isn't a valid chart shows as code. On `ChatView`, `charts={{ colors }}` recolors them, `charts={{ render }}` uses your own chart library, and `charts={false}` turns them off.
 
-## Background recovery _(coming in 0.6.0)_
+## Background recovery
 
 Phones cut an app's connections soon after the user switches away. If that happens during a reply, the chat notices when the user comes back and finishes the answer in the same message. It's on by default.
 
@@ -702,7 +697,7 @@ useChat({ transport, backgroundRecovery: { stallAfterMs: 12000 } }); // wait lon
 - After three attempts without progress it shows the normal error with Retry. If the connection drops while the app is open, the user sees the error with Retry and Continue right away.
 - **Your own backend:** phones sometimes report a dropped connection as a normal end. OpenAI, Anthropic, Gemini and AI SDK streams say when they're done, so a cut is noticed. If you send this kit's own events, start with `data: {"type":"start"}` and finish with `data: {"type":"end"}` (the ready-made server does).
 
-## Floating chat button _(coming in 0.6.0)_
+## Floating chat button
 
 Add a chat to an app you already have. Put this once at the root, next to your navigation:
 
@@ -780,8 +775,8 @@ function Assistant() {
 | `keepReplyVersions` | `boolean` | Keep earlier answers when regenerating (default `true`). |
 | `keepEditBranches` | `boolean` | Keep the original when a message is edited, as a branch (default `true`). |
 | `continuePrompt` | `string` | The hidden instruction sent when the user taps Continue. |
-| `tools` | `AppTools` | Tools the model can use that run in the app _(coming in 0.6.0)_ |
-| `backgroundRecovery` | `boolean \| { stallAfterMs }` | Finish replies cut off while the app was in the background (default `true`) _(coming in 0.6.0)_ |
+| `tools` | `AppTools` | Tools the model can use that run in the app |
+| `backgroundRecovery` | `boolean \| { stallAfterMs }` | Finish replies cut off while the app was in the background (default `true`) |
 
 Returns `{ messages, status, isStreaming, error, send, stop, retry, regenerate, continueReply, selectVersion, selectBranch, respondToTool, flushQueue, clear, setMessages, rateMessage, editMessage, deleteMessage, model, setModel }`.
 
@@ -826,11 +821,11 @@ Spread `useChat()` into it, plus:
 | `voiceMode` | Hands-free voice conversation (with `voice` + `speech`) |
 | `allowContinue`, `continueReply` | Continue a reply that was cut off |
 | `pageSize` | Messages rendered at first in long chats; older ones load on scroll |
-| `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` _(coming in 0.6.0)_ |
-| `quickReplies` | Show answer buttons the AI offers (default `true`) _(coming in 0.6.0)_ |
-| `autoSpeak` | Read new replies aloud as they stream (with `speech`) _(coming in 0.6.0)_ |
-| `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) _(coming in 0.6.0)_ |
-| `charts` | Draw charts in replies (default `true`); `{ colors }` or `{ render }` to customize _(coming in 0.6.0)_ |
+| `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` |
+| `quickReplies` | Show answer buttons the AI offers (default `true`) |
+| `autoSpeak` | Read new replies aloud as they stream (with `speech`) |
+| `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) |
+| `charts` | Draw charts in replies (default `true`); `{ colors }` or `{ render }` to customize |
 | `renderMessage` | Render messages yourself |
 | `bottomInset`, `keyboardVerticalOffset` | Safe-area and header offsets |
 
@@ -853,7 +848,7 @@ const myTransport: ChatTransport = async function* ({ messages, signal }) {
 
 ### Building blocks
 
-Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart` and `ChatLauncher` _(coming in 0.6.0)_, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
+Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
 
 ```tsx
 <StreamingMarkdown streaming={isStreaming}>{text}</StreamingMarkdown>
