@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+- **Fix**: on the web in dark mode, replies could be light text on a white background, almost unreadable. It happened when the page was pre-rendered, which new Expo projects do (`web.output: "server"`). The chat now starts light to match the pre-rendered page, then switches to dark. iOS and Android were not affected. To skip the switch, set `colorScheme` to `"light"` or `"dark"` yourself.
+
 ## 0.6.0
 
 Upgrading needs no code changes, and almost every new feature is off until you use it. Two things work differently right away: replies cut off while the app was in the background now finish on their own (`backgroundRecovery: false` turns that off), and Claude prompt caching is on. If you use the ready-made server, update it together with the app to get all of it.
