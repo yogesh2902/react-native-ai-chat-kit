@@ -46,7 +46,7 @@ Building AI chat in React Native means solving the same hard problems every time
 
 - Text **janks or flickers** while tokens stream in
 - **Half-written markdown** (`**bold`, unclosed code fences, tables) renders as garbage
-- `fetch` in React Native **doesn't stream** response bodies out of the box
+- React Native's own `fetch` **doesn't stream** response bodies (Expo's does, and it's the default from SDK 56)
 - Keyboard, auto-scroll, stop, retry, tool-call states, dark mode…
 
 This kit solves them once, with **zero native dependencies**: pure TypeScript, works in Expo Go, iOS, Android and web.
