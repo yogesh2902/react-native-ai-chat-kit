@@ -59,6 +59,8 @@ export type UseChatOptions = {
    * `createExpoDeviceTools`). With the built-in server, also turn on its `appTools` option.
    */
   tools?: AppTools;
+  /** Which chat this is. Comes back in the notification for a reply (`background`). useChatSessions sets it for you. */
+  chatId?: string | (() => string | undefined);
   /**
    * Phones cut connections when the user switches apps. When that happens during a reply, finish
    * it once they're back instead of showing an error. Default true.
@@ -173,6 +175,7 @@ const snapshot = (m: ChatMessage): MessageVersion => ({
   suggestions: m.suggestions,
   quickReplies: m.quickReplies,
   form: m.form,
+  remembered: m.remembered,
   sources: m.sources,
   model: m.model,
 });
@@ -288,10 +291,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
   const presenceRef = useRef<AppPresence | null>(null);
   const presence = (presenceRef.current ??= createAppPresence());
 
+  /** Replies on the server this hook has followed, so each is picked up by itself only once. */
+  const followedRef = useRef(new Set<string>());
+
   /** Stream one request into the message. Resolves with what went wrong, if anything. */
   const streamOnce = useCallback(
-    async (request: ChatMessage[], outer: AbortSignal): Promise<{ failure?: Error; lost?: boolean }> => {
-      const { transport, tools, backgroundRecovery = true } = optionsRef.current;
+    async (request: ChatMessage[], outer: AbortSignal, resume?: ChatMessage['reply']): Promise<{ failure?: Error; lost?: boolean }> => {
+      const { transport, tools, chatId, backgroundRecovery = true } = optionsRef.current;
       const inner = new AbortController();
       const forward = () => inner.abort();
       if (outer.aborted) inner.abort();
@@ -322,6 +328,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
           });
 
       let failure: Error | undefined;
+      let replyId: string | undefined;
       try {
         const definitions = appToolDefinitions(tools);
         const stream = transport({
@@ -329,6 +336,8 @@ export function useChat(options: UseChatOptions): UseChatResult {
           signal: inner.signal,
           ...(modelRef.current ? { model: modelRef.current } : {}),
           ...(definitions ? { tools: definitions } : {}),
+          ...(resume ? { resume } : {}),
+          ...(transport.background && chatId ? { chatId: typeof chatId === 'function' ? chatId() : chatId } : {}),
         });
         // Stop waiting as soon as it's aborted, even if the transport doesn't watch the signal.
         const aborted = new Promise<undefined>((resolve) => inner.signal.addEventListener('abort', () => resolve(undefined), { once: true }));
@@ -338,7 +347,10 @@ export function useChat(options: UseChatOptions): UseChatResult {
           if (!step) void Promise.resolve(iterator.return?.(undefined)).catch(() => {});
           if (!step || step.done || inner.signal.aborted) break;
           const chunk = step.value;
-          chunks++;
+          if (chunk.type === 'reply') {
+            replyId = chunk.id;
+            followedRef.current.add(chunk.id);
+          } else chunks++;
           if (chunk.type === 'quota') {
             if (mountedRef.current) setQuota(chunk.quota);
             continue;
@@ -363,6 +375,8 @@ export function useChat(options: UseChatOptions): UseChatResult {
         if (stallTimer) clearTimeout(stallTimer);
       }
       if (outer.aborted) return { failure };
+      // The user has the reply in front of them: no notification needed.
+      if (replyId && !failure && !stalled && !presence.isAway()) transport.background?.seen(replyId);
       if (stalled) return { failure: new Error('Network request failed'), lost: true };
       const wentAway = startedAway || presence.trips() !== tripsBefore;
       return { failure, lost: !!failure && wentAway && isNetworkError(failure.message) };
@@ -413,7 +427,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
   );
 
   const run = useCallback(
-    async (history: ChatMessage[], assistantId: string) => {
+    async (history: ChatMessage[], assistantId: string, pickUp?: ChatMessage['reply']) => {
       const controller = new AbortController();
       const { signal } = controller;
       controllerRef.current = controller;
@@ -431,6 +445,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
       let request = history;
       let failure: Error | undefined;
       let retries = 0; // recovery attempts since anything new arrived
+      let resume = pickUp;
+      let expired = false;
+      const forget = () =>
+        updateMessage(assistantId, (m) => {
+          const { reply: _reply, ...rest } = m;
+          return m.reply ? rest : m;
+        });
 
       for (let round = 0; ; ) {
         // Tools the user just approved run before the first request; others when the model asks for them.
@@ -449,12 +470,33 @@ export function useChat(options: UseChatOptions): UseChatResult {
         while (true) {
           const before = current();
           if (!before) break;
-          const result = await streamOnce(request, signal);
+          const result = await streamOnce(request, signal, resume);
           flushNow();
           failure = result.failure;
           const now = current();
           if (!failure || signal.aborted || !now) break;
           if (madeProgress(before, now)) retries = 0;
+          // The server has this reply and may still be writing it: go on where the connection broke.
+          if (now.reply && isNetworkError(failure.message) && retries < MAX_RECOVERIES) {
+            await presence.whenBack(signal);
+            await pause(RECOVERY_DELAYS[retries] ?? 0, signal);
+            retries++;
+            if (signal.aborted) break;
+            resume = current()?.reply;
+            if (resume) continue;
+          }
+          const refusedResume = !!resume && failure instanceof ChatRequestError && [400, 404, 410].includes(failure.status);
+          if (refusedResume) {
+            // It isn't there (any more). What we have is all there is; a dropped one is recovered the ordinary way.
+            forget();
+            resume = undefined;
+            if (pickUp) {
+              failure = undefined;
+              expired = true;
+              break;
+            }
+            result.lost = true;
+          }
           const recover = optionsRef.current.backgroundRecovery !== false;
           const lost = result.lost || (retries > 0 && isNetworkError(failure.message));
           if (!recover || !lost || retries >= MAX_RECOVERIES) break;
@@ -474,7 +516,8 @@ export function useChat(options: UseChatOptions): UseChatResult {
             request = [...earlier, plan.message, continueInstruction(assistantId, optionsRef.current.continuePrompt)];
           }
         }
-        if (failure || signal.aborted) break;
+        if (failure || signal.aborted || expired) break;
+        resume = undefined;
       }
 
       flushNow();
@@ -482,11 +525,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
       if (stopped) failure = undefined;
       const refused = failure instanceof ChatRequestError ? failure : undefined;
       if (refused?.quota && mountedRef.current) setQuota(refused.quota);
+      // Only worth picking up later if the connection was the problem, not the reply itself.
+      if (failure && !isNetworkError(failure.message) && !(refused && resume)) forget();
       updateMessage(assistantId, (m) => {
         const settled = settleReasoning(settleToolCalls(m, failure ? 'error' : 'done'));
         return failure
           ? { ...settled, status: 'error', error: failure.message, ...(refused?.limit ? { limit: refused.limit } : {}) }
-          : { ...settled, status: stopped ? 'stopped' : 'done' };
+          : { ...settled, status: stopped || expired ? 'stopped' : 'done' };
       });
 
       if (controllerRef.current === controller) controllerRef.current = null;
@@ -540,7 +585,31 @@ export function useChat(options: UseChatOptions): UseChatResult {
     [commit, run],
   );
 
-  const stop = useCallback(() => controllerRef.current?.abort(), []);
+  /** End the running reply, also on the server. (Just leaving the screen doesn't.) */
+  const stop = useCallback(() => {
+    if (!controllerRef.current) return;
+    flush();
+    const id = pendingTargetRef.current;
+    const running = messagesRef.current.find((m) => m.id === id)?.reply;
+    if (id && running) {
+      optionsRef.current.transport.background?.stop(running.id);
+      updateMessage(id, ({ reply: _reply, ...rest }) => rest);
+    }
+    controllerRef.current.abort();
+  }, [flush, updateMessage]);
+
+  // A chat was opened whose last reply the server went on with: pick it up.
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (!last?.reply || last.role !== 'assistant' || controllerRef.current || followedRef.current.has(last.reply.id)) return;
+    if (!optionsRef.current.transport.background) return;
+    followedRef.current.add(last.reply.id);
+    const { error: _error, ...rest } = last;
+    const resumed: ChatMessage = { ...rest, status: 'streaming' };
+    const history = [...messages.slice(0, -1), resumed];
+    commit(history);
+    void run(history, resumed.id, last.reply);
+  }, [messages, commit, run]);
 
   // Retry and Regenerate: answer the last question again. A finished reply is
   // kept as a version (‹ 1/2 ›); a failed one is simply replaced.
@@ -578,7 +647,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
         const current = m.versionIndex ?? m.versions.length;
         const target = all[index];
         if (!target || index === current) return m;
-        const { rating: _r, ratingReason: _rr, suggestions: _s, quickReplies: _q, form: _f, sources: _src, error: _e, limit: _l, model: _m, ...base } = m;
+        const { rating: _r, ratingReason: _rr, suggestions: _s, quickReplies: _q, form: _f, remembered: _rem, sources: _src, error: _e, limit: _l, model: _m, ...base } = m;
         return {
           ...base,
           ...target,
@@ -725,18 +794,18 @@ export function useChat(options: UseChatOptions): UseChatResult {
       const list = messagesRef.current;
       const target = list.find((m) => m.id === id);
       if (!target) return;
-      if (target.status === 'streaming') controllerRef.current?.abort();
-      commit(list.filter((m) => m.id !== id));
+      if (target.status === 'streaming') stop();
+      commit(messagesRef.current.filter((m) => m.id !== id));
     },
-    [commit],
+    [commit, stop],
   );
 
   const clear = useCallback(() => {
-    controllerRef.current?.abort();
+    stop();
     commit([]);
     setError(undefined);
     setStatus('idle');
-  }, [commit]);
+  }, [commit, stop]);
 
   const setMessages = useCallback(
     (next: ChatMessage[] | ((current: ChatMessage[]) => ChatMessage[])) => {

@@ -259,35 +259,38 @@ function ChatHistoryInner({
             }
             const confirming = item.id === confirmingId;
             return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`${item.title}. ${item.preview}`}
-                accessibilityState={{ selected: active }}
-                accessibilityHint={hasActions ? labels.longPressForActions : onDelete ? labels.longPressToDelete : undefined}
-                onPress={() => (confirming ? setConfirmingId(null) : onSelect(item.id))}
-                onLongPress={hasActions ? () => setMenuSession(item) : onDelete ? () => setConfirmingId(item.id) : undefined}
-                style={({ pressed }) => [
-                  styles.row,
-                  { borderRadius: theme.radius * 0.7 },
-                  (active || pressed) && { backgroundColor: colors.inputBackground },
-                ]}
-              >
-                <View style={styles.rowText}>
-                  <View style={styles.rowTop}>
-                    {item.pinned ? <Text style={styles.pinIcon}>📌</Text> : null}
-                    <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }, bold]}>
-                      {item.title}
-                    </Text>
-                    {!confirming ? (
-                      <Text style={[styles.time, { color: colors.textMuted }, regular]}>{formatSessionTime(item.updatedAt, Date.now(), labels.months, labels.formatDay)}</Text>
+              <View style={styles.rowWrap}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${item.title}. ${item.preview}`}
+                  accessibilityState={{ selected: active }}
+                  accessibilityHint={hasActions ? labels.longPressForActions : onDelete ? labels.longPressToDelete : undefined}
+                  onPress={() => (confirming ? setConfirmingId(null) : onSelect(item.id))}
+                  onLongPress={hasActions ? () => setMenuSession(item) : onDelete ? () => setConfirmingId(item.id) : undefined}
+                  style={({ pressed }) => [
+                    styles.row,
+                    styles.rowMain,
+                    { borderRadius: theme.radius * 0.7 },
+                    (active || pressed) && { backgroundColor: colors.inputBackground },
+                  ]}
+                >
+                  <View style={styles.rowText}>
+                    <View style={styles.rowTop}>
+                      {item.pinned ? <Text style={styles.pinIcon}>📌</Text> : null}
+                      <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }, bold]}>
+                        {item.title}
+                      </Text>
+                      {!confirming ? (
+                        <Text style={[styles.time, { color: colors.textMuted }, regular]}>{formatSessionTime(item.updatedAt, Date.now(), labels.months, labels.formatDay)}</Text>
+                      ) : null}
+                    </View>
+                    {item.preview ? (
+                      <Text numberOfLines={1} style={[styles.preview, { color: colors.textMuted }, regular]}>
+                        {item.preview}
+                      </Text>
                     ) : null}
                   </View>
-                  {item.preview ? (
-                    <Text numberOfLines={1} style={[styles.preview, { color: colors.textMuted }, regular]}>
-                      {item.preview}
-                    </Text>
-                  ) : null}
-                </View>
+                </Pressable>
                 {confirming && onDelete ? (
                   <Pressable
                     accessibilityRole="button"
@@ -301,7 +304,7 @@ function ChatHistoryInner({
                     <Text style={[styles.deleteText, bold]}>{labels.delete}</Text>
                   </Pressable>
                 ) : null}
-              </Pressable>
+              </View>
             );
           }}
         />
@@ -317,8 +320,10 @@ function ChatHistoryInner({
       ) : null}
 
       <Modal visible={!!renaming} transparent animationType="fade" onRequestClose={() => setRenaming(null)} statusBarTranslucent>
-        <Pressable style={styles.dialogBackdrop} onPress={() => setRenaming(null)} accessibilityRole="button" accessibilityLabel={labels.cancel}>
-          <Pressable onPress={() => {}} accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.background, borderRadius: theme.radius }]}>
+        <View style={styles.dialogBackdrop}>
+          {/* Beside the content, not around it: a button hides what's inside it from screen readers. */}
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setRenaming(null)} accessibilityRole="button" accessibilityLabel={labels.cancel} />
+          <View accessibilityViewIsModal style={[styles.dialog, { backgroundColor: colors.background, borderRadius: theme.radius }]}>
             <Text accessibilityRole="header" style={[{ color: colors.text, fontSize: 17, marginBottom: 12 }, bold]}>
               {labels.renameChat}
             </Text>
@@ -358,8 +363,8 @@ function ChatHistoryInner({
                 <Text style={[{ color: colors.onAccent }, bold]}>{labels.save}</Text>
               </Pressable>
             </View>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </View>
   );
@@ -381,7 +386,9 @@ const styles = StyleSheet.create({
   rowTitle: { flex: 1, fontSize: 15, fontWeight: '600' },
   time: { fontSize: 12, marginLeft: 8 },
   preview: { fontSize: 13, marginTop: 2 },
-  delete: { marginLeft: 10, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
+  rowWrap: { flexDirection: 'row', alignItems: 'center' },
+  rowMain: { flex: 1 },
+  delete: { marginHorizontal: 10, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
   deleteText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   clearLink: { alignSelf: 'center', paddingVertical: 16, paddingHorizontal: 12, marginTop: 12 },
   clearConfirm: { marginTop: 16, marginHorizontal: 8, padding: 14, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 12 },

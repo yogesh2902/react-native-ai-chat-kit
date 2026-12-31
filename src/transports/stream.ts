@@ -110,6 +110,12 @@ export type StreamTransportOptions = {
    * `text`: a plain text stream where every byte is assistant text.
    */
   format?: 'sse' | 'text';
+  /**
+   * Replies go on at the server when the app is closed or loses its connection, and are picked up again
+   * later. Needs `background` on the server handler too. Pass `{ getPushToken }` for a notification when
+   * a reply is ready (see `createExpoNotifications`).
+   */
+  background?: boolean | { getPushToken?: () => Promise<string | undefined> };
   /** Defaults to `parseAuto`, which understands OpenAI, Anthropic, AI SDK and this library's format. */
   parser?: StreamParser;
 };
@@ -121,30 +127,45 @@ export type StreamTransportOptions = {
  */
 export function createStreamTransport(options: StreamTransportOptions): ChatTransport {
   const { method = 'POST', format = 'sse', parser = parseAuto } = options;
+  const background = format === 'sse' ? options.background : undefined;
 
-  return async function* streamTransport({ messages, signal, model, tools }) {
+  const transport: ChatTransport = async function* streamTransport({ messages, signal, model, tools, resume, chatId }) {
     const url = typeof options.url === 'function' ? options.url({ model, tools }) : options.url;
     const headers =
       typeof options.headers === 'function' ? await options.headers() : options.headers ?? {};
     if (signal.aborted) return;
 
     const conversation = options.body ? undefined : prepareConversation(messages);
-    const body = options.body
+    const replyId = resume?.id ?? (background ? newReplyId() : undefined);
+    const getPushToken = typeof background === 'object' ? background.getPushToken : undefined;
+    const pushToken = replyId && !resume ? await getPushToken?.().catch(() => undefined) : undefined;
+    if (signal.aborted) return;
+    const reply = replyId ? { reply: { id: replyId, ...(pushToken ? { pushToken } : {}), ...(chatId ? { chatId } : {}) } } : undefined;
+    const question = options.body
       ? options.body(messages, { model, tools })
       : { ...conversation!.body, ...(model ? { model } : {}), ...(tools?.length ? { tools } : {}) };
 
+    const body = resume
+      ? { reply: { op: 'resume', id: resume.id, from: resume.next } }
+      : reply && question && typeof question === 'object'
+        ? { ...question, ...reply }
+        : question;
+
     const queue = createAsyncQueue<ChatChunk>();
+    // Known from the start, so a reply can be picked up even if nothing of it arrived.
+    if (replyId && !resume) queue.push({ type: 'reply', id: replyId, next: 0 });
     const decoder = createSSEDecoder();
-    const ending = createEndingWatch();
+    const ending = createEndingWatch(!!resume);
     const xhr = new XMLHttpRequest();
     let seen = 0;
 
-    const emit = (events: { event?: string; data: string }[]) => {
+    const emit = (events: { event?: string; data: string; id?: string }[]) => {
       for (const e of events) {
         ending.see(e.data);
         for (const chunk of parser(e.data, e.event)) {
           queue.push(chunk.type === 'memory' ? { ...chunk, memory: conversation?.remember(chunk.summary, chunk.messages) } : chunk);
         }
+        if (replyId && e.id !== undefined && /^\d+$/.test(e.id)) queue.push({ type: 'reply', id: replyId, next: Number(e.id) + 1 });
       }
     };
 
@@ -191,7 +212,10 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
       if (format === 'sse') emit(decoder.end());
       // iOS can report a dropped connection as a normal end.
       if (ending.wasCut()) queue.fail(new Error('Network request failed'));
-      else queue.end();
+      else {
+        if (replyId) queue.push({ type: 'reply', id: replyId, next: 0, done: true });
+        queue.end();
+      }
     };
     xhr.onerror = () => queue.fail(new Error('Network request failed'));
     xhr.ontimeout = () => queue.fail(new Error('Request timed out'));
@@ -211,4 +235,27 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
       if (xhr.readyState !== 4) xhr.abort();
     }
   };
+
+  if (background) {
+    // Best effort: without an answer the reply just finishes, or a notification arrives that wasn't needed.
+    const tell = async (op: 'stop' | 'seen', id: string) => {
+      const url = typeof options.url === 'function' ? options.url({}) : options.url;
+      const headers = typeof options.headers === 'function' ? await options.headers() : options.headers ?? {};
+      await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ reply: { op, id } }) });
+    };
+    transport.background = {
+      stop: (id) => void tell('stop', id).catch(() => {}),
+      seen: (id) => void tell('seen', id).catch(() => {}),
+    };
+  }
+  return transport;
+}
+
+/** Hard to guess, though the server also checks whose reply it is. */
+function newReplyId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  let id = '';
+  while (id.length < 32) id += Math.random().toString(36).slice(2);
+  return id.slice(0, 32);
 }

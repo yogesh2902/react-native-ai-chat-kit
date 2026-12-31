@@ -28,6 +28,8 @@ import { expandCommand, matchCommand, type ChatCommand } from '../commands';
 import { CodeBlockOptionsContext, MarkdownFeaturesContext, type CodeBlockOptions, type ChartOptions, type MarkdownFeatures, type MathOptions } from '../markdown/StreamingMarkdown';
 import { ImageViewer } from './ImageViewer';
 import { DocumentViewer, type DocumentViewerAdapter } from './DocumentViewer';
+import type { RealtimeVoice } from '../realtime/types';
+import { RealtimeVoiceMode } from './RealtimeVoiceMode';
 import { VoiceMode } from './VoiceMode';
 import { ModelPicker, type ChatModelOption } from './ModelPicker';
 import { resolveCodeBlocks, resolveReasoning } from './featureSwitches';
@@ -148,6 +150,13 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * button next to the mic. Needs `voice` and `speech`. Default false.
    */
   voiceMode?: boolean;
+  /**
+   * Natural spoken conversation the user can interrupt (`createRealtimeVoice`). Takes the place of `voiceMode`
+   * and doesn't need `voice` or `speech`. What is said is added to the chat.
+   */
+  realtimeVoice?: RealtimeVoice;
+  /** `setMessages` from useChat (spread in): lets a realtime conversation show up in the chat. */
+  setMessages?: (update: (current: ChatMessage[]) => ChatMessage[]) => void;
   /**
    * Read each new reply aloud while it streams, starting at the first sentence (needs `speech`).
    * The 🔊 button stops it. Default false.
@@ -393,6 +402,8 @@ function ChatViewInner({
   documentViewer,
   onFilePress,
   voiceMode = false,
+  realtimeVoice,
+  setMessages,
   autoSpeak = false,
 }: Omit<ChatViewProps, keyof ThemeProps | 'labels' | 'language'>) {
   const theme = useChatTheme();
@@ -1126,7 +1137,7 @@ function ChatViewInner({
         onCancelReply={() => setReplyingTo(null)}
         commands={commands}
         onVoiceMode={
-          canVoiceMode
+          canVoiceMode || (realtimeVoice && !isStreaming)
             ? () => {
                 feedback('select');
                 speech?.stop();
@@ -1189,7 +1200,16 @@ function ChatViewInner({
         <View ref={rootRef} style={[rootStyle, { paddingBottom: keyboard.overlap > 0 ? keyboard.overlap + keyboardVerticalOffset : 0 }]}>
           {body}
           {imageViewer && !onImagePress ? <ImageViewer image={viewing} onClose={() => setViewing(null)} /> : null}
-          {canVoiceMode && voice && speech ? (
+          {realtimeVoice ? (
+            <RealtimeVoiceMode
+              visible={voiceOpen}
+              onClose={() => setVoiceOpen(false)}
+              realtime={realtimeVoice}
+              messages={messages}
+              setMessages={setMessages}
+              onStateChange={(state) => state === 'listening' && feedback('select')}
+            />
+          ) : canVoiceMode && voice && speech ? (
             <VoiceMode
               visible={voiceOpen}
               onClose={() => setVoiceOpen(false)}

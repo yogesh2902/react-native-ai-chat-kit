@@ -63,9 +63,10 @@ export function ModelPicker({ models, value, onChange, disabled, bottomInset = 0
       </Pressable>
 
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)} statusBarTranslucent>
-        <Pressable style={styles.backdrop} onPress={() => setOpen(false)} accessibilityRole="button" accessibilityLabel={labels.closeMenu}>
-          <Pressable
-            onPress={() => {}}
+        <View style={styles.backdrop}>
+          {/* Beside the content, not around it: a button hides what's inside it from screen readers. */}
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOpen(false)} accessibilityRole="button" accessibilityLabel={labels.closeMenu} />
+          <View
             accessibilityViewIsModal
             style={[
               styles.sheet,
@@ -116,8 +117,8 @@ export function ModelPicker({ models, value, onChange, disabled, bottomInset = 0
                 );
               })}
             </ScrollView>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </>
   );

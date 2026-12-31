@@ -1,5 +1,6 @@
 import type { ChatForm } from './forms';
 import type { ToolDefinition } from './providers';
+import type { SavedMemory } from './userMemory';
 
 export type ChatRole = 'user' | 'assistant' | 'system';
 
@@ -90,6 +91,7 @@ export type MessageVersion = {
   suggestions?: string[];
   quickReplies?: string[];
   form?: ChatForm;
+  remembered?: SavedMemory[];
   sources?: ChatSource[];
   model?: string;
 };
@@ -149,6 +151,10 @@ export type ChatMessage = {
   quickReplies?: string[];
   /** A form shown under the reply. Submitting it sends the answers as the user's next message. */
   form?: ChatForm;
+  /** The server is still working on this reply, or finished it without us: where to go on (`background`). */
+  reply?: { id: string; next: number };
+  /** What the assistant noted about the user during this reply (`userMemory` on the server). */
+  remembered?: SavedMemory[];
   /** Failed replies: the user's plan was the reason, so an upgrade would help. */
   limit?: ChatLimit;
   /** Pages or documents the reply cites. */
@@ -254,6 +260,10 @@ export type ChatChunk =
   | { type: 'quick-replies'; replies: string[] }
   /** A form to show under the reply. */
   | { type: 'form'; form: ChatForm }
+  /** The assistant saved a fact about the user for later chats. */
+  | { type: 'memory-saved'; memory: SavedMemory }
+  /** This reply also runs on the server. `next`: the event to go on from after a dropped connection; `done`: all of it is here. */
+  | { type: 'reply'; id: string; next: number; done?: boolean }
   /** What is left of the user's plan. `useChat` keeps it as `quota`. */
   | { type: 'quota'; quota: ChatQuota }
   | { type: 'error'; message: string };
@@ -267,10 +277,17 @@ export type TransportRequest = {
   model?: string;
   /** Tools the app can run (`useChat({ tools })`): name, description and JSON Schema. */
   tools?: ToolDefinition[];
+  /** Go on with a reply that runs on the server, instead of asking for a new one. */
+  resume?: { id: string; next: number };
+  /** The saved chat this belongs to, for notifications. */
+  chatId?: string;
 };
 
 /** A transport turns a conversation into a stream of chunks. */
-export type ChatTransport = (request: TransportRequest) => AsyncIterable<ChatChunk>;
+export type ChatTransport = ((request: TransportRequest) => AsyncIterable<ChatChunk>) & {
+  /** Transports whose replies go on without the app: the user tapped Stop, or got the reply. */
+  background?: { stop: (replyId: string) => void; seen: (replyId: string) => void };
+};
 
 export type ChatStatus = 'idle' | 'streaming' | 'error';
 

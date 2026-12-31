@@ -21,8 +21,13 @@ import {
 } from '../providers';
 import { createSSEDecoder } from '../transports/parsers';
 import type { ChatChunk } from '../types';
-import type { ChatQuota, ChatUsage } from '../types';
+import type { ChatQuota, ChatSource, ChatUsage } from '../types';
 import { FORM_FIELD_TYPES, parseForm } from '../forms';
+import { startRealtime, type RealtimeOptions } from './realtime';
+import { handleReply, keepRunning, readReplyInfo, withSignal, type BackgroundOptions } from './background';
+import { builtIn } from './builtIn';
+import { DOCUMENTS_TOOL, documentsTool, type DocumentsOptions } from './documents';
+import { factsMessage, handleMemories, openUserMemory, type UserMemoryOptions } from './userMemory';
 import { modelChain, startReply, type FallbackModel } from './fallbacks';
 import { corsHeaders, json, jsonError } from './http';
 import { loadMcpTools, type McpServerConfig } from './mcp';
@@ -36,6 +41,16 @@ export { loadMcpTools, resetMcpCache } from './mcp';
 export type { McpServerConfig } from './mcp';
 export type { FallbackModel } from './fallbacks';
 export type { MemoryOptions } from './memory';
+export type { RealtimeOptions } from './realtime';
+export { createExpoPush, createMemoryReplyStore, createPostgresReplyStore, replyTableSql } from './background';
+export type { BackgroundOptions, ExpoPushOptions, FinishedReply, ReplyStore, StoredReply } from './background';
+export { createDocumentIndex, createMemoryDocumentStore, createPostgresDocumentStore, documentTableSql, splitDocument } from './documents';
+export type { DocumentIndex, DocumentPassage, DocumentSearchOptions, DocumentsOptions, DocumentStore, SourceDocument, StoredPassage } from './documents';
+export { createEmbedder } from './embeddings';
+export type { Embedder, EmbedderOptions } from './embeddings';
+export type { PostgresOptions } from './database';
+export { createInMemoryUserMemoryStore, createPostgresUserMemoryStore, userMemoryTableSql } from './userMemory';
+export type { SavedMemory, UserMemoryOptions, UserMemoryStore } from './userMemory';
 export { createMemorySyncStorage, createPostgresSyncStorage, createSyncHandler, syncTableSql } from './sync';
 export type { PostgresSyncOptions, SyncEntry, SyncHandlerOptions, SyncRecord, SyncStorage } from './sync';
 export { createMemoryRateLimitStore } from './usage';
@@ -221,6 +236,26 @@ export type ChatHandlerOptions = ProviderConfig & {
    * messages. `true`, or tune it: `{ model, after, keep }`. Default false.
    */
   memory?: boolean | MemoryOptions;
+  /**
+   * Remember the user between chats: `{ store, userId }`. The model saves lasting facts ("Is vegetarian") and
+   * sees them in every chat. Show them to the user with `<MemoryList>`, where they can delete them.
+   */
+  userMemory?: UserMemoryOptions;
+  /**
+   * Answer from your own documents, with sources: `{ search: index.search, about: 'Our help articles' }`,
+   * with an index from `createDocumentIndex` or any search you already have. Adds a small built-in tool.
+   */
+  documents?: DocumentsOptions;
+  /**
+   * Finish replies even if the app is closed or loses its connection, and hand them over when it is back:
+   * `{ userId, notify: createExpoPush() }`. Also turn on `background` in the app's `createStreamTransport`.
+   */
+  background?: BackgroundOptions;
+  /**
+   * Realtime voice for the app's `createRealtimeVoice`, through OpenAI: `{ apiKey }`. Each conversation counts
+   * as one reply in `rateLimit`. Spoken minutes cost more than text, so think about who may use it.
+   */
+  realtime?: RealtimeOptions;
   /** Let the app send its own system messages. Off by default so users can't override your system prompt. */
   allowClientSystemMessages?: boolean;
   /** Edit the conversation before it goes to the provider, e.g. to add retrieved documents (RAG). */
@@ -395,156 +430,196 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (request.method !== 'POST') return jsonError(405, 'Use POST.', cors);
-
-    if (config.authorize && !(await config.authorize(request))) return jsonError(401, 'Unauthorized.', cors);
-
-    let body: unknown;
     try {
-      body = await request.json();
-    } catch {
-      return jsonError(400, 'Body must be valid JSON.', cors);
+      return await answer(config, request, cors);
+    } catch (e) {
+      // e.g. `authorize` or `userId` threw because the session database is down.
+      console.error('[react-native-ai-chat-kit/server]', e);
+      return jsonError(500, 'Something went wrong. Try again later.', cors);
     }
-    const feedback = (body as Json | null)?.feedback;
-    if (feedback !== undefined) return handleFeedback(config, feedback, request, cors);
-
-    const title = (body as Json | null)?.title;
-    // Only without `messages`: an app may already send its own `title` field along with a chat.
-    if (title !== undefined && (body as Json).messages === undefined) return handleTitle(config, title, request, cors);
-
-    const parsed = readMessages(body);
-    if (typeof parsed === 'string') return jsonError(400, parsed, cors);
-
-    const maxChars = config.maxMessageChars ?? 32_000;
-    if (parsed.some((m) => m.content.length > maxChars)) return jsonError(413, `A message is longer than ${maxChars} characters.`, cors);
-    const answerChars = (c: ClientToolCall) => (c.error?.length ?? 0) + (c.result === undefined ? 0 : JSON.stringify(c.result).length);
-    if (parsed.some((m) => m.toolCalls?.some((c) => answerChars(c) > maxChars))) {
-      return jsonError(413, `A tool result is longer than ${maxChars} characters.`, cors);
-    }
-    const offered = readAppTools(body, config.appTools);
-    if (typeof offered === 'string') return jsonError(400, offered, cors);
-    const attachmentBytes = parsed.reduce(
-      (sum, m) => sum + (m.attachments ?? []).reduce((s2, a) => s2 + Math.floor((a.data.length * 3) / 4), 0),
-      0,
-    );
-    const maxBytes = config.maxAttachmentBytes ?? 15 * 1024 * 1024;
-    if (attachmentBytes > maxBytes) return jsonError(413, `Attachments exceed ${Math.round(maxBytes / 1024 / 1024)} MB.`, cors);
-
-    // A reply paused for an approval or an app tool comes back as its last message, with the decisions and results.
-    const last = parsed[parsed.length - 1];
-    const resuming = last?.role === 'assistant' && last.toolCalls?.some((c) => c.resumeToken) ? last : undefined;
-    const history = resuming ? parsed.slice(0, -1) : parsed;
-
-    if (!history.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
-    const earlier = readSummary(body);
-    if (earlier && earlier.length > maxChars) return jsonError(413, `The summary is longer than ${maxChars} characters.`, cors);
-
-    const requested = (body as Json | null)?.model;
-    const model = typeof requested === 'string' && config.models?.includes(requested) ? requested : config.model;
-
-    let quota: ChatQuota | undefined;
-    if (config.rateLimit) {
-      try {
-        const limits = await limitsFor(config.rateLimit, request);
-        // Checked before counting, so a refused model doesn't use up a reply.
-        if (limits.models && model !== config.model && !limits.models.includes(model)) {
-          return json(403, { error: "This model isn't included in your plan.", limit: 'model' }, cors);
-        }
-        // Continuing a paused reply doesn't count as a new reply (it has its own, wider limit).
-        const apart = resuming ? { name: 'continued', perReply: Math.max(1, config.maxSteps ?? 8) } : undefined;
-        const result = await checkRateLimit(config.rateLimit, request, apart, limits);
-        quota = result.quota;
-        if (result.blocked) {
-          const { message, retryAfter } = result.blocked;
-          return json(429, { error: message, limit: 'messages', ...(quota ? { quota } : {}) }, { 'Retry-After': String(retryAfter), ...cors });
-        }
-      } catch (e) {
-        console.error('[react-native-ai-chat-kit/server] rate limit failed:', e);
-        return jsonError(500, 'Could not check your message limit. Try again later.', cors);
-      }
-    }
-
-    const chain = modelChain<ChatHandlerOptions>({ ...config, model }, config.fallbacks);
-
-    const maxMessages = config.maxMessages ?? 100;
-    let recent: ProviderMessage[] = history;
-    let summary = earlier;
-    let remember: Promise<ChatChunk | undefined> | undefined;
-    const split = config.memory ? splitPoint(history, config.memory === true ? {} : config.memory, maxMessages) : 0;
-    if (split) {
-      remember = makeMemory(config, history.slice(0, split), earlier, request);
-      // Usually the summary is for next time, and is written while the reply streams. Only when messages
-      // would be left out right now does the reply wait for it.
-      if (history.length > maxMessages) {
-        const made = await remember;
-        if (made?.type === 'memory') {
-          summary = made.summary;
-          recent = history.slice(split);
-        }
-      }
-    }
-    let messages: ProviderMessage[] = (config.allowClientSystemMessages ? recent : recent.filter((m) => m.role !== 'system'))
-      .slice(-maxMessages)
-      .map(({ role, content, attachments }) => ({ role, content, ...(attachments ? { attachments } : {}) }));
-    if (summary) messages = [memoryMessage(summary), ...messages];
-    if (config.transformMessages) messages = await config.transformMessages(messages, request);
-    if (!messages.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
-
-    let tools = config.tools;
-    if (config.mcpServers?.length) tools = { ...(await loadMcpTools(config.mcpServers, config.fetch ?? fetch)), ...(config.tools ?? {}) };
-    if (config.quickReplies) tools = { [QUICK_REPLIES_TOOL]: quickRepliesTool, ...(tools ?? {}) };
-    if (config.forms) tools = { [FORM_TOOL]: formTool, ...(tools ?? {}) };
-    const appTools = offered.filter((t) => !Object.prototype.hasOwnProperty.call(tools ?? {}, t.name));
-    if (resuming || appTools.length || (tools && Object.keys(tools).length)) {
-      return toolLoopResponse({ chain: chain.map((c) => ({ ...c, tools })), appTools, messages, request, resuming, remember, quota, cors });
-    }
-    const reply = await startReply({ chain, messages, fetch: config.fetch, signal: request.signal });
-    if ('error' in reply) return jsonError(502, reply.error, cors);
-    const used = reply.config;
-
-    const parse = providerParser(used.provider);
-    const decoder = createSSEDecoder();
-    const textDecoder = new TextDecoder();
-    const meter = createUsageMeter(used.provider);
-    const emit = (events: { event?: string; data: string }[], controller: TransformStreamDefaultController<Uint8Array>) => {
-      for (const event of events) {
-        if (event.data === '[DONE]') continue;
-        meter.push(event.data);
-        for (const chunk of parse(event.data, event.event)) controller.enqueue(sse(chunk));
-      }
-    };
-
-    // Provider SSE in → this kit's SSE out. Cancellation (user tapped Stop) flows back to the provider.
-    const stream = reply.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        start(controller) {
-          controller.enqueue(STREAM_START);
-          if (quota) controller.enqueue(sse({ type: 'quota', quota }));
-        },
-        transform(bytes, controller) {
-          emit(decoder.push(textDecoder.decode(bytes, { stream: true })), controller);
-        },
-        async flush(controller) {
-          emit(decoder.push(textDecoder.decode()), controller);
-          emit(decoder.end(), controller);
-          await reportUsage(used, meter.result(), 1, request, (chunk) => controller.enqueue(sse(chunk)));
-          const memory = await remember;
-          if (memory) controller.enqueue(sse(memory));
-          controller.enqueue(STREAM_END);
-        },
-      }),
-    );
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no', // disable proxy buffering (nginx) so tokens arrive live
-        ...cors,
-      },
-    });
   };
+}
+
+/** Answer whatever the app asked for: a reply, or one of the smaller requests on the same URL. */
+async function answer(config: ChatHandlerOptions, request: Request, cors: Record<string, string>): Promise<Response> {
+  if (config.authorize && !(await config.authorize(request))) return jsonError(401, 'Unauthorized.', cors);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonError(400, 'Body must be valid JSON.', cors);
+  }
+  const feedback = (body as Json | null)?.feedback;
+  if (feedback !== undefined) return handleFeedback(config, feedback, request, cors);
+
+  const running = (body as Json | null)?.reply;
+  if (running !== undefined && (body as Json).messages === undefined) return handleReply(config.background, running, request, SSE_HEADERS, cors);
+
+  if ((body as Json | null)?.realtime !== undefined && (body as Json).messages === undefined) return handleRealtime(config, body, request, cors);
+
+  const memories = (body as Json | null)?.memories;
+  if (memories !== undefined && (body as Json).messages === undefined) return handleMemories(config.userMemory, memories, request, cors);
+
+  const title = (body as Json | null)?.title;
+  // Only without `messages`: an app may already send its own `title` field along with a chat.
+  if (title !== undefined && (body as Json).messages === undefined) return handleTitle(config, title, request, cors);
+
+  // A reply that goes on without the app gets an abort signal of its own instead of the connection's.
+  const info = config.background ? readReplyInfo(running) : undefined;
+  const userId = info && (await config.background!.userId(request));
+  if (!info || !userId) return reply(config, body, request, cors);
+  return keepRunning(config.background!, userId, info, cors, (signal) => reply(config, body, withSignal(request, signal), cors));
+}
+
+/** Answer a conversation. */
+async function reply(config: ChatHandlerOptions, body: unknown, request: Request, cors: Record<string, string>): Promise<Response> {
+  const parsed = readMessages(body);
+  if (typeof parsed === 'string') return jsonError(400, parsed, cors);
+
+  const maxChars = config.maxMessageChars ?? 32_000;
+  if (parsed.some((m) => m.content.length > maxChars)) return jsonError(413, `A message is longer than ${maxChars} characters.`, cors);
+  const answerChars = (c: ClientToolCall) => (c.error?.length ?? 0) + (c.result === undefined ? 0 : JSON.stringify(c.result).length);
+  if (parsed.some((m) => m.toolCalls?.some((c) => answerChars(c) > maxChars))) {
+    return jsonError(413, `A tool result is longer than ${maxChars} characters.`, cors);
+  }
+  const offered = readAppTools(body, config.appTools);
+  if (typeof offered === 'string') return jsonError(400, offered, cors);
+  const attachmentBytes = parsed.reduce(
+    (sum, m) => sum + (m.attachments ?? []).reduce((s2, a) => s2 + Math.floor((a.data.length * 3) / 4), 0),
+    0,
+  );
+  const maxBytes = config.maxAttachmentBytes ?? 15 * 1024 * 1024;
+  if (attachmentBytes > maxBytes) return jsonError(413, `Attachments exceed ${Math.round(maxBytes / 1024 / 1024)} MB.`, cors);
+
+  // A reply paused for an approval or an app tool comes back as its last message, with the decisions and results.
+  const last = parsed[parsed.length - 1];
+  const resuming = last?.role === 'assistant' && last.toolCalls?.some((c) => c.resumeToken) ? last : undefined;
+  const history = resuming ? parsed.slice(0, -1) : parsed;
+
+  if (!history.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
+  const earlier = readSummary(body);
+  if (earlier && earlier.length > maxChars) return jsonError(413, `The summary is longer than ${maxChars} characters.`, cors);
+
+  const requested = (body as Json | null)?.model;
+  const model = typeof requested === 'string' && config.models?.includes(requested) ? requested : config.model;
+
+  let quota: ChatQuota | undefined;
+  if (config.rateLimit) {
+    try {
+      const limits = await limitsFor(config.rateLimit, request);
+      // Checked before counting, so a refused model doesn't use up a reply.
+      if (limits.models && model !== config.model && !limits.models.includes(model)) {
+        return json(403, { error: "This model isn't included in your plan.", limit: 'model' }, cors);
+      }
+      // Continuing a paused reply doesn't count as a new reply (it has its own, wider limit).
+      const apart = resuming ? { name: 'continued', perReply: Math.max(1, config.maxSteps ?? 8) } : undefined;
+      const result = await checkRateLimit(config.rateLimit, request, apart, limits);
+      quota = result.quota;
+      if (result.blocked) {
+        const { message, retryAfter } = result.blocked;
+        return json(429, { error: message, limit: 'messages', ...(quota ? { quota } : {}) }, { 'Retry-After': String(retryAfter), ...cors });
+      }
+    } catch (e) {
+      console.error('[react-native-ai-chat-kit/server] rate limit failed:', e);
+      return jsonError(500, 'Could not check your message limit. Try again later.', cors);
+    }
+  }
+
+  const chain = modelChain<ChatHandlerOptions>({ ...config, model }, config.fallbacks);
+
+  const maxMessages = config.maxMessages ?? 100;
+  let recent: ProviderMessage[] = history;
+  let summary = earlier;
+  let remember: Promise<ChatChunk | undefined> | undefined;
+  const split = config.memory ? splitPoint(history, config.memory === true ? {} : config.memory, maxMessages) : 0;
+  if (split) {
+    remember = makeMemory(config, history.slice(0, split), earlier, request);
+    // Usually the summary is for next time, and is written while the reply streams. Only when messages
+    // would be left out right now does the reply wait for it.
+    if (history.length > maxMessages) {
+      const made = await remember;
+      if (made?.type === 'memory') {
+        summary = made.summary;
+        recent = history.slice(split);
+      }
+    }
+  }
+  let messages: ProviderMessage[] = (config.allowClientSystemMessages ? recent : recent.filter((m) => m.role !== 'system'))
+    .slice(-maxMessages)
+    .map(({ role, content, attachments }) => ({ role, content, ...(attachments ? { attachments } : {}) }));
+  if (summary) messages = [memoryMessage(summary), ...messages];
+  let known: Awaited<ReturnType<typeof openUserMemory>>;
+  if (config.userMemory) {
+    try {
+      known = await openUserMemory(config.userMemory, request);
+      if (known?.memories.length) messages = [factsMessage(known.memories), ...messages];
+    } catch (e) {
+      // Better a reply without memory than no reply.
+      console.error('[react-native-ai-chat-kit/server] memories failed:', e);
+    }
+  }
+  if (config.transformMessages) messages = await config.transformMessages(messages, request);
+  if (!messages.some((m) => m.role === 'user')) return jsonError(400, 'No user message to reply to.', cors);
+
+  let tools = config.tools;
+  if (config.mcpServers?.length) tools = { ...(await loadMcpTools(config.mcpServers, config.fetch ?? fetch)), ...(config.tools ?? {}) };
+  if (config.quickReplies) tools = { [QUICK_REPLIES_TOOL]: quickRepliesTool, ...(tools ?? {}) };
+  if (config.forms) tools = { [FORM_TOOL]: formTool, ...(tools ?? {}) };
+  const cited: ChatSource[] = [];
+  if (config.documents) tools = { [DOCUMENTS_TOOL]: documentsTool(config.documents, cited), ...(tools ?? {}) };
+  if (known) tools = { ...known.tools, ...(tools ?? {}) };
+  const appTools = offered.filter((t) => !Object.prototype.hasOwnProperty.call(tools ?? {}, t.name));
+  if (resuming || appTools.length || (tools && Object.keys(tools).length)) {
+    return toolLoopResponse({ chain: chain.map((c) => ({ ...c, tools })), appTools, messages, request, resuming, remember, quota, cited, cors });
+  }
+  const reply = await startReply({ chain, messages, fetch: config.fetch, signal: request.signal });
+  if ('error' in reply) return jsonError(502, reply.error, cors);
+  const used = reply.config;
+
+  const parse = providerParser(used.provider);
+  const decoder = createSSEDecoder();
+  const textDecoder = new TextDecoder();
+  const meter = createUsageMeter(used.provider);
+  const emit = (events: { event?: string; data: string }[], controller: TransformStreamDefaultController<Uint8Array>) => {
+    for (const event of events) {
+      if (event.data === '[DONE]') continue;
+      meter.push(event.data);
+      for (const chunk of parse(event.data, event.event)) controller.enqueue(sse(chunk));
+    }
+  };
+
+  // Provider SSE in → this kit's SSE out. Cancellation (user tapped Stop) flows back to the provider.
+  const stream = reply.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(controller) {
+        controller.enqueue(STREAM_START);
+        if (quota) controller.enqueue(sse({ type: 'quota', quota }));
+      },
+      transform(bytes, controller) {
+        emit(decoder.push(textDecoder.decode(bytes, { stream: true })), controller);
+      },
+      async flush(controller) {
+        emit(decoder.push(textDecoder.decode()), controller);
+        emit(decoder.end(), controller);
+        await reportUsage(used, meter.result(), 1, request, (chunk) => controller.enqueue(sse(chunk)));
+        const memory = await remember;
+        if (memory) controller.enqueue(sse(memory));
+        controller.enqueue(STREAM_END);
+      },
+    }),
+  );
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no', // disable proxy buffering (nginx) so tokens arrive live
+      ...cors,
+    },
+  });
 }
 
 function readSummary(body: unknown): string | undefined {
@@ -565,6 +640,24 @@ async function makeMemory(config: ChatHandlerOptions, older: ProviderMessage[], 
     console.error('[react-native-ai-chat-kit/server] summary failed:', e);
     return undefined;
   }
+}
+
+async function handleRealtime(config: ChatHandlerOptions, body: unknown, request: Request, cors: Record<string, string>): Promise<Response> {
+  if (!config.realtime) return jsonError(404, 'Realtime voice is not enabled on this server.', cors);
+  const tools = readAppTools(body, config.appTools);
+  if (typeof tools === 'string') return jsonError(400, tools, cors);
+  if (config.rateLimit) {
+    try {
+      const { quota, blocked } = await checkRateLimit(config.rateLimit, request);
+      if (blocked) return json(429, { error: blocked.message, limit: 'messages', ...(quota ? { quota } : {}) }, { 'Retry-After': String(blocked.retryAfter), ...cors });
+    } catch (e) {
+      console.error('[react-native-ai-chat-kit/server] rate limit failed:', e);
+      return jsonError(500, 'Could not check your message limit. Try again later.', cors);
+    }
+  }
+  const known = config.userMemory && (await openUserMemory(config.userMemory, request).catch(() => undefined));
+  const facts = known?.memories.length ? factsMessage(known.memories).content : undefined;
+  return startRealtime({ options: config.realtime, system: config.system, facts, tools, request, fetch: config.fetch, cors });
 }
 
 async function handleTitle(config: ChatHandlerOptions, raw: unknown, request: Request, cors: Record<string, string>): Promise<Response> {
@@ -665,9 +758,11 @@ function toolLoopResponse(input: {
   /** A summary of older messages being written, for the app to keep. */
   remember?: Promise<ChatChunk | undefined>;
   quota?: ChatQuota;
+  /** Sources cited so far, in order. Kept while the reply is paused. */
+  cited: ChatSource[];
   cors: Record<string, string>;
 }): Response {
-  const { appTools, messages, request, resuming, remember, quota, cors } = input;
+  const { appTools, messages, request, resuming, remember, quota, cited, cors } = input;
   let chain: ChatHandlerOptions[] = input.chain;
   let config = input.chain[0]!;
   const tools = config.tools ?? {};
@@ -704,13 +799,15 @@ function toolLoopResponse(input: {
         }
         try {
           const output = await tool.execute(call.args as never, context(call.id));
-          send({ type: 'tool-call-end', id: call.id, result: output });
+          const own = builtIn(tool);
+          if (!own?.hidden) send({ type: 'tool-call-end', id: call.id, result: own?.toCard ? own.toCard(output) : output });
+          own?.news?.(output).forEach(send);
           const forModel = tool.toModel ? tool.toModel(output, call.args as never) : output;
           return { ...base, output: forModel ?? null };
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           console.error(`[react-native-ai-chat-kit/server] tool "${call.name}" failed:`, message);
-          send({ type: 'tool-call-end', id: call.id, error: message });
+          if (!builtIn(tool)?.hidden) send({ type: 'tool-call-end', id: call.id, error: message });
           return { ...base, output: `Error: ${message}`, isError: true };
         }
       };
@@ -735,6 +832,7 @@ function toolLoopResponse(input: {
           }
           config = started;
           chain = [started];
+          cited.push(...(state.cited ?? []));
           const answers = new Map((resuming.toolCalls ?? []).map((c) => [c.id, c]));
           const outputs: ToolOutput[] = [...state.done];
           for (const call of state.pending) {
@@ -781,7 +879,7 @@ function toolLoopResponse(input: {
               meter.push(event.data);
               for (const chunk of parse(event.data, event.event)) {
                 // Quick replies and forms become buttons and fields, never a tool card.
-                if (chunk.type === 'tool-call-start' && shownTool(chunk.name, config)) {
+                if (chunk.type === 'tool-call-start' && (shownTool(chunk.name, config) || builtIn(tools[chunk.name])?.hidden)) {
                   hiddenCalls.add(chunk.id);
                   continue;
                 }
@@ -826,7 +924,7 @@ function toolLoopResponse(input: {
           const outputs: ToolOutput[] = [...choiceOutputs];
           for (const call of toolCalls) {
             const tool = tools[call.name];
-            send({ type: 'tool-call-start', id: call.id, name: call.name, label: callText(tool?.label, call.args), args: call.args });
+            if (!builtIn(tool)?.hidden) send({ type: 'tool-call-start', id: call.id, name: call.name, label: callText(tool?.label, call.args), args: call.args });
             if (runsInApp.has(call.name)) {
               waiting.push({ ...call, app: true });
               continue;
@@ -839,7 +937,7 @@ function toolLoopResponse(input: {
           for (const call of toolCalls) if (!paused.has(call.id)) outputs.push(await run(call));
 
           if (waiting.length) {
-            const state: ResumeState = { v: 1, provider: config.provider, model: config.model, turns, done: outputs, pending: waiting, steps };
+            const state: ResumeState = { v: 1, provider: config.provider, model: config.model, turns, done: outputs, pending: waiting, steps, ...(cited.length ? { cited } : {}) };
             const resumeToken = await signResumeState(state, secret);
             for (const call of waiting) {
               if (call.app) {
@@ -1026,7 +1124,11 @@ export function toNodeHandler(handler: ChatHandler) {
       } else {
         let text = '';
         const decoder = new TextDecoder();
-        for await (const chunk of req) text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+        try {
+          for await (const chunk of req) text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+        } catch {
+          return; // the client went away while it was still sending
+        }
         body = text;
       }
     }

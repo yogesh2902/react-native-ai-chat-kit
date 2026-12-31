@@ -30,6 +30,10 @@ export type ChatLabels = {
   voiceMode: string;
   speaking: string;
   voicePaused: string;
+  /** Realtime voice: the call is being set up. */
+  connecting: string;
+  mute: string;
+  muted: string;
   tapToTalk: string;
   tapToSend: string;
   tapToInterrupt: string;
@@ -61,6 +65,15 @@ export type ChatLabels = {
   upgrade: string;
   /** Above the input when few messages are left. */
   messagesLeft: (count: number) => string;
+
+  // What the assistant remembers between chats
+  memories: string;
+  noMemories: string;
+  /** Under a reply that saved something. */
+  remembered: (facts: string) => string;
+  forget: (fact: string) => string;
+  forgetAll: string;
+  forgetAllConfirm: string;
 
   // Forms in replies
   submitForm: string;
@@ -232,6 +245,9 @@ export const defaultLabels: ChatLabels = {
   voiceMode: 'Voice conversation',
   speaking: 'Speaking…',
   voicePaused: 'Paused',
+  connecting: 'Connecting…',
+  mute: 'Mute microphone',
+  muted: 'Microphone off',
   tapToTalk: 'Tap the circle to talk',
   tapToSend: 'Tap to send now',
   tapToInterrupt: 'Tap to interrupt',
@@ -257,6 +273,12 @@ export const defaultLabels: ChatLabels = {
   modelNotIncluded: "This model isn't in your plan",
   upgrade: 'Upgrade',
   messagesLeft: (count) => (count === 0 ? 'No messages left' : count === 1 ? '1 message left' : `${count} messages left`),
+  memories: 'Memory',
+  noMemories: "Nothing saved yet. When you share something worth remembering, it shows up here.",
+  remembered: (facts) => `Remembered: ${facts}`,
+  forget: (fact) => `Forget: ${fact}`,
+  forgetAll: 'Forget everything',
+  forgetAllConfirm: 'Tap again to forget everything',
   submitForm: 'Send',
   pickDate: 'Pick a date',
   previousMonth: 'Previous month',

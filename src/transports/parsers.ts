@@ -1,4 +1,5 @@
 import { parseForm } from '../forms';
+import { isSavedMemory } from '../userMemory';
 import { readQuota } from './errors';
 import type { ChatChunk, ChatSource, FinishReason } from '../types';
 
@@ -110,6 +111,8 @@ export const parseNative: StreamParser = (data) => {
       const form = parseForm(obj.form);
       return form ? [{ type: 'form', form }] : [];
     }
+    case 'memory-saved':
+      return isSavedMemory(obj.memory) ? [{ type: 'memory-saved', memory: obj.memory }] : [];
     case 'quota': {
       const quota = readQuota(obj.quota);
       return quota ? [{ type: 'quota', quota }] : [];
@@ -316,7 +319,7 @@ export const parseAuto: StreamParser = (data, event) => {
   return [];
 };
 
-export type SSEEvent = { event?: string; data: string };
+export type SSEEvent = { event?: string; data: string; id?: string };
 
 /**
  * Incremental SSE parser. Feed it text as it arrives; it returns complete
@@ -326,6 +329,7 @@ export function createSSEDecoder() {
   let buffer = '';
   const parseBlock = (block: string): SSEEvent | null => {
     let event: string | undefined;
+    let id: string | undefined;
     const data: string[] = [];
     for (const line of block.split(/\r?\n/)) {
       if (!line || line.startsWith(':')) continue;
@@ -334,9 +338,10 @@ export function createSSEDecoder() {
       let value = colon === -1 ? '' : line.slice(colon + 1);
       if (value.startsWith(' ')) value = value.slice(1);
       if (field === 'event') event = value;
+      else if (field === 'id') id = value;
       else if (field === 'data') data.push(value);
     }
-    return data.length ? { event, data: data.join('\n') } : null;
+    return data.length ? { event, data: data.join('\n'), ...(id !== undefined ? { id } : {}) } : null;
   };
 
   return {

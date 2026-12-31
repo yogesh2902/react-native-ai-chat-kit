@@ -5,6 +5,7 @@
  * sends it back with Approve / Deny; the HMAC signature means a client can't
  * invent tool calls or change their arguments.
  */
+import type { ChatSource } from '../types';
 import type { ProviderName } from '../providers';
 import type { ToolCallRequest, ToolOutput } from './turns';
 
@@ -21,6 +22,8 @@ export type ResumeState = {
   pending: ToolCallRequest[];
   /** Steps used so far, so a paused reply keeps its step budget. */
   steps: number;
+  /** Sources cited so far, so [3] stays the third one. */
+  cited?: ChatSource[];
 };
 
 const encoder = new TextEncoder();

@@ -11,6 +11,10 @@ export type { AppTool, AppTools, AppToolContext } from './appTools';
 export { createExpoDeviceTools } from './adapters/deviceTools';
 export type { ExpoDeviceToolsOptions } from './adapters/deviceTools';
 
+// Notifications for replies that finish while the app is closed
+export { createExpoNotifications } from './adapters/notifications';
+export type { NotificationsModule, ReplyNotifications } from './adapters/notifications';
+
 // Charts in replies
 export { Chart } from './charts/Chart';
 export type { ChartProps } from './charts/Chart';
@@ -81,6 +85,11 @@ export { DocumentViewer } from './components/DocumentViewer';
 export type { DocumentViewerProps, DocumentViewerAdapter } from './components/DocumentViewer';
 export { VoiceMode } from './components/VoiceMode';
 export type { VoiceModeProps, VoiceModeState } from './components/VoiceMode';
+export { RealtimeVoiceMode } from './components/RealtimeVoiceMode';
+export type { RealtimeVoiceModeProps } from './components/RealtimeVoiceMode';
+export { createRealtimeVoice } from './realtime/createRealtimeVoice';
+export type { RealtimeVoiceOptions, WebRTC } from './realtime/createRealtimeVoice';
+export type { RealtimeCall, RealtimeCallbacks, RealtimeState, RealtimeTurn, RealtimeVoice } from './realtime/types';
 export { defaultCommands, matchCommand, expandCommand, suggestCommands } from './commands';
 export type { ChatCommand, CommandReference } from './commands';
 export type { ImageViewerProps } from './components/ImageViewer';
@@ -101,6 +110,10 @@ export { Composer } from './components/Composer';
 export type { ComposerProps } from './components/Composer';
 export { FormCard } from './components/FormCard';
 export type { FormCardProps } from './components/FormCard';
+export { MemoryList } from './components/MemoryList';
+export type { MemoryListProps } from './components/MemoryList';
+export { createMemoryClient } from './userMemory';
+export type { MemoryClient, MemoryClientOptions, SavedMemory } from './userMemory';
 export { UpgradeCard } from './components/UpgradeCard';
 export type { UpgradeCardProps } from './components/UpgradeCard';
 export { formatAnswers, invalidFields, parseForm } from './forms';
