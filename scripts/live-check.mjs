@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
  * Live check: runs the server handler against the real OpenAI, Claude and Gemini APIs
- * to confirm streaming, tool calls, approvals, phone tools, charts and usage work end to end.
+ * to confirm streaming, tool calls, approvals, phone tools, charts, memory, document answers, background
+ * replies and more work end to end.
  *
  *   npm run build
  *   ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... node scripts/live-check.mjs
  *
- * Only providers with a key set are checked. Each check makes about 8 small requests.
+ * Only providers with a key set are checked. Each check makes about 25 small requests.
+ * On a free plan it waits when it is over the limit per minute.
  * Override models with ANTHROPIC_MODEL / OPENAI_MODEL / GEMINI_MODEL.
  */
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createChatHandler, defineTool } = require('../lib/cjs/server/index.js');
+const { createChatHandler, createDocumentIndex, createEmbedder, createInMemoryUserMemoryStore, defineTool } = require('../lib/cjs/server/index.js');
 const { parseNative } = require('../lib/cjs/transports/parsers.js');
 const { parseChart } = require('../lib/cjs/charts/spec.js');
 
@@ -27,32 +29,46 @@ const pass = (s) => console.log(`  ${color(32, '✓')} ${s}`);
 const fail = (s) => console.log(`  ${color(31, '✗')} ${s}`);
 const info = (s) => console.log(`  ${color(33, '•')} ${s}`);
 
+/** The events of a stream. Background replies number them (`id: 3`). */
+const read = (stream) =>
+  stream
+    .split('\n\n')
+    .map((block) => /^data: (.*)$/m.exec(block)?.[1])
+    .filter(Boolean)
+    .flatMap((data) => parseNative(data));
+const textOf = (chunks) => chunks.map((c) => (c.type === 'text-delta' ? c.text : '')).join('');
+
+/** Free plans allow few requests per minute: wait and try again. Not when credits or the day's requests are used up. */
+async function patientFetch(url, init) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, init);
+    if (res.status !== 429 || attempt === 2) return res;
+    if (/no credits|insufficient_quota|per ?day/i.test(await res.clone().text())) return res;
+    info('over the limit per minute, waiting 30 seconds…');
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+  }
+}
+
+const post = (body, signal) => new Request('http://localhost/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+
 async function ask(handler, messages, extra = {}) {
-  const res = await handler(
-    new Request('http://localhost/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, ...extra }) }),
-  );
+  const res = await handler(post({ messages, ...extra }));
   const text = await res.text();
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
-  const chunks = text
-    .split('\n\n')
-    .filter((b) => b.startsWith('data: '))
-    .flatMap((b) => parseNative(b.slice(6)));
+  const chunks = read(text);
   const error = chunks.find((c) => c.type === 'error');
   if (error) throw new Error(error.message);
-  return { chunks, text: chunks.map((c) => (c.type === 'text-delta' ? c.text : '')).join('') };
+  return { chunks, text: textOf(chunks) };
 }
 
 async function check({ provider, key, model }) {
   console.log(`\n${color(1, provider)} (${model})`);
   const ran = [];
   const usage = [];
+  const base = { provider, apiKey: key, model, maxTokens: 1024, fetch: patientFetch, onUsage: (u) => usage.push(u) };
   const handler = createChatHandler({
-    provider,
-    apiKey: key,
-    model,
-    maxTokens: 1024,
+    ...base,
     system: 'You are a travel assistant. Use the tools when they help. Keep answers to one or two sentences.',
-    onUsage: (u) => usage.push(u),
     sendUsage: true,
     quickReplies: true,
     appTools: true,
@@ -148,6 +164,128 @@ async function check({ provider, key, model }) {
   } catch (e) {
     ok = false;
     fail(`quick replies: ${e instanceof Error ? e.message : e}`);
+  }
+
+  await step('memory across chats', async () => {
+    const store = createInMemoryUserMemoryStore();
+    const h = createChatHandler({ ...base, userMemory: { store, userId: () => 'me' } });
+    const saved = await ask(h, [{ role: 'user', content: "Please remember that I'm vegetarian." }]);
+    const fact = saved.chunks.find((c) => c.type === 'memory-saved')?.memory.text;
+    if (!fact) throw new Error(`nothing was saved; replied: ${saved.text.slice(0, 80)}`);
+    const { text } = await ask(h, [{ role: 'user', content: 'What do you know about my diet?' }]); // a new chat
+    if (!/vegetarian/i.test(text)) throw new Error(`a new chat didn't know it: ${text.slice(0, 80)}`);
+    await ask(h, [{ role: 'user', content: "Forget that I'm vegetarian. Delete it from your memory." }]);
+    const left = await store.list('me');
+    if (left.length) throw new Error(`still remembered after "forget": ${left.map((m) => m.text).join('; ')}`);
+    return `saved ${JSON.stringify(fact)}, used it in a new chat, then forgot it`;
+  });
+
+  await step('answers from documents', async () => {
+    const embedder = provider === 'anthropic' ? undefined : createEmbedder({ provider, apiKey: key, fetch: patientFetch });
+    const index = createDocumentIndex({ embedder });
+    await index.add({ id: 'refunds', title: 'Refund policy', url: 'https://example.com/refunds', text: 'You get your money back if you cancel within 17 days of booking.' });
+    await index.add({ id: 'pets', title: 'Pets', url: 'https://example.com/pets', text: 'Dogs and cats are welcome in all rooms. They stay free of charge.' });
+    await index.add({ id: 'private', title: 'Private note', text: 'Money back for this customer was refused.', scope: 'someone-else' });
+    const found = await index.search('How long do I have to get my money back?');
+    if (found[0]?.documentId !== 'refunds') throw new Error(`the search found ${found[0]?.documentId ?? 'nothing'} first`);
+    if (found.some((f) => f.documentId === 'private')) throw new Error('found a private document of someone else');
+    const h = createChatHandler({ ...base, documents: { search: index.search, about: 'Help pages of our hotel booking app' } });
+    const { chunks, text } = await ask(h, [{ role: 'user', content: 'How many days do I have to cancel and get my money back?' }]);
+    if (!/17|seventeen/i.test(text)) throw new Error(`answer didn't use the document: ${text.slice(0, 80)}`);
+    const sources = chunks.filter((c) => c.type === 'source').map((c) => c.source.title);
+    if (!sources.includes('Refund policy')) throw new Error('the source was not sent to the app');
+    return `${embedder ? 'search by meaning' : 'search by words'} → ${JSON.stringify(text.trim().slice(0, 60))}${/\[\d+\]/.test(text) ? '' : ' (without a [1] in the text)'}`;
+  });
+
+  await step('background reply', async () => {
+    let notified;
+    const notification = new Promise((resolve) => (notified = resolve));
+    const h = createChatHandler({ ...base, background: { userId: () => 'me', graceMs: 200, notify: notified } });
+    const id = `livecheck_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const phone = new AbortController();
+    const res = await h(post({ messages: [{ role: 'user', content: 'Write the numbers from 1 to 60 as digits, separated by commas. Nothing else.' }], reply: { id } }, phone.signal));
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let first = '';
+    while (!/"text-delta"[^\n]*\n\n/.test(first)) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`no text: ${first.slice(-200)}`);
+      first += decoder.decode(value, { stream: true });
+    }
+    // The connection drops here. The rest must come from the server's copy.
+    phone.abort();
+    await reader.cancel().catch(() => {});
+    first = first.slice(0, first.lastIndexOf('\n\n') + 2);
+    const from = Number([...first.matchAll(/^id: (\d+)$/gm)].at(-1)[1]) + 1;
+    const rest = await (await h(post({ reply: { op: 'resume', id, from } }))).text();
+    const numbers = textOf([...read(first), ...read(rest)]).match(/\d+/g) ?? [];
+    if (numbers.join() !== Array.from({ length: 60 }, (_, i) => i + 1).join()) throw new Error(`gaps or repeats after resuming: ${numbers.join(' ').slice(0, 200)}`);
+    const push = await Promise.race([notification, new Promise((_, reject) => setTimeout(() => reject(new Error('notify was never called')), 10_000))]);
+    if (!/60/.test(push.text)) throw new Error('the notification has only part of the answer');
+    return `connection cut after event ${from - 1}, the rest arrived without gaps, notification sent`;
+  });
+
+  await step('long-chat memory', async () => {
+    const h = createChatHandler({ ...base, memory: { after: 4, keep: 2 } });
+    const chat = [
+      { role: 'user', content: 'My dog is called Biscuit and we travel to Goa on 14 March.' },
+      { role: 'assistant', content: 'Lovely! I will keep that in mind for your trip.' },
+      { role: 'user', content: 'We would like a place near the beach.' },
+      { role: 'assistant', content: 'Agonda is quiet and good with dogs.' },
+      { role: 'user', content: 'Thanks. Say "you are welcome".' },
+    ];
+    const { chunks } = await ask(h, chat);
+    const memory = chunks.find((c) => c.type === 'memory');
+    if (!memory) throw new Error('no summary was written');
+    if (!/biscuit/i.test(memory.summary)) throw new Error(`the summary lost a name: ${memory.summary.slice(0, 120)}`);
+    const { text } = await ask(h, [{ role: 'user', content: "What is my dog's name?" }], { memory: { summary: memory.summary } });
+    if (!/biscuit/i.test(text)) throw new Error(`the summary wasn't used: ${text.slice(0, 80)}`);
+    return `${memory.messages} messages summarized, and the answer still knew "Biscuit"`;
+  });
+
+  await step('chat title', async () => {
+    const h = createChatHandler({ ...base, titles: true });
+    const messages = [
+      { role: 'user', content: 'Can you plan a relaxed weekend in Goa for two people?' },
+      { role: 'assistant', content: 'Sure! Saturday: Agonda beach. Sunday: the old town of Panjim.' },
+    ];
+    const res = await h(post({ title: { messages } }));
+    const body = await res.json();
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.error}`);
+    if (body.title.length > 80) throw new Error(`too long: ${body.title}`);
+    return JSON.stringify(body.title);
+  });
+
+  await step('backup model', async () => {
+    let calls = 0;
+    const flaky = (url, init) => (++calls === 1 ? Promise.resolve(new Response('{"error":{"message":"overloaded"}}', { status: 503 })) : patientFetch(url, init));
+    const h = createChatHandler({ ...base, model: 'main-model', fetch: flaky, fallbacks: [{ model }] });
+    const { text } = await ask(h, [{ role: 'user', content: 'Say hello in five words.' }]);
+    if (!text.trim() || calls < 2) throw new Error('the backup did not answer');
+    return 'answered after the main model failed (failure simulated)';
+  });
+
+  // As with quick replies, using a form is the model's choice.
+  try {
+    const h = createChatHandler({ ...base, forms: true });
+    const { chunks } = await ask(h, [{ role: 'user', content: 'Book me a table for dinner. Ask me for the date, the time and the number of guests with a form.' }]);
+    const form = chunks.find((c) => c.type === 'form')?.form;
+    if (form) pass(`form: ${form.fields.map((f) => `${f.name} (${f.type})`).join(', ')}`);
+    else info('form: the model asked in text instead (fine, it decides)');
+  } catch (e) {
+    ok = false;
+    fail(`form: ${e instanceof Error ? e.message : e}`);
+  }
+
+  if (provider === 'openai') {
+    await step('realtime voice, getting a key', async () => {
+      const h = createChatHandler({ ...base, realtime: { apiKey: key }, appTools: true });
+      const res = await h(post({ realtime: {}, tools: [{ name: 'get_location', description: "Get the user's location." }] }));
+      const body = await res.json();
+      if (!res.ok || !body.key) throw new Error(body.error ?? `HTTP ${res.status}`);
+      return 'OpenAI accepted the voice settings (the conversation itself needs a microphone)';
+    });
   }
 
   await step('usage', async () => {

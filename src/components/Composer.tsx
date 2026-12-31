@@ -123,6 +123,14 @@ export function Composer({
   const finalTextRef = useRef<string | null>(null);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useEffect(() => {
+    const node = inputRef.current as unknown as { style?: { height: string }; scrollHeight?: number } | null;
+    if (Platform.OS !== 'web' || !node?.style || !node.scrollHeight) return;
+    // As tall as the text, up to maxHeight; then it scrolls.
+    node.style.height = 'auto';
+    node.style.height = `${node.scrollHeight}px`;
+  }, [text]);
+
   const canSend = !disabled && !isStreaming && !picking && !listening && (text.trim().length > 0 || pending.length > 0);
 
   const onTextChangeRef = useRef(onTextChange);
@@ -432,6 +440,8 @@ export function Composer({
             placeholder={listening ? labels.listening : placeholder ?? labels.placeholder}
             placeholderTextColor={listening ? colors.danger : colors.textMuted}
             multiline
+            // Browsers start with two rows and don't grow by themselves; phones do the right thing already.
+            {...(Platform.OS === 'web' ? { rows: 1 } : {})}
             editable={!disabled && !listening}
             accessibilityLabel={labels.messageInput}
             style={[
@@ -592,7 +602,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-end' },
   attach: { width: 32, height: 34, alignItems: 'center', justifyContent: 'center' },
   attachIcon: { fontSize: 22, fontWeight: '400' },
-  input: { flex: 1, maxHeight: 140, minHeight: 36, paddingTop: Platform.OS === 'ios' ? 8 : 6, paddingBottom: 6, marginHorizontal: 6 },
+  input: { flex: 1, maxHeight: 140, minHeight: 36, paddingTop: Platform.select({ ios: 8, web: 9, default: 6 }), paddingBottom: Platform.OS === 'web' ? 8 : 6, marginHorizontal: 6 },
   button: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   arrow: { fontSize: 18, fontWeight: '800', marginTop: -2 },
   stopIcon: { width: 11, height: 11, borderRadius: 2 },

@@ -63,10 +63,10 @@ export function MessageMenu({
       onDismiss={runPending}
       statusBarTranslucent
     >
-      <Pressable style={styles.backdrop} onPress={cancel} accessibilityRole="button" accessibilityLabel={labels.closeMenu}>
-        <Pressable
-          // Taps inside the sheet don't close it.
-          onPress={() => {}}
+      <View style={styles.backdrop}>
+        {/* Beside the content, not around it: a button hides what's inside it from screen readers. */}
+        <Pressable style={StyleSheet.absoluteFill} onPress={cancel} accessibilityRole="button" accessibilityLabel={labels.closeMenu} />
+        <View
           accessibilityViewIsModal
           accessibilityLabel={title ?? labels.messageOptions}
           style={[styles.sheet, { backgroundColor: colors.background, paddingBottom: 12 + bottomInset, borderTopLeftRadius: theme.radius, borderTopRightRadius: theme.radius }]}
@@ -105,8 +105,8 @@ export function MessageMenu({
           >
             <Text style={[{ color: colors.textMuted, fontSize: theme.fontSize }, fontStyle(theme, 'bold')]}>{labels.cancel}</Text>
           </Pressable>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

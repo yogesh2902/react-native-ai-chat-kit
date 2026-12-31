@@ -1141,7 +1141,7 @@ npm run typecheck
 npm run build     # emits lib/
 ```
 
-**Live check against the real APIs.** Runs a plain reply, a tool call, an approval round trip, a phone tool, a chart and usage reporting against each provider you have a key for (a handful of small requests each):
+**Live check against the real APIs.** Runs replies, tools, approvals, charts, both kinds of memory, document answers, background replies, titles, backup models and forms against each provider you have a key for (about 25 small requests each; on a free plan it waits when it is over the limit per minute):
 
 ```sh
 ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... npm run live-check
