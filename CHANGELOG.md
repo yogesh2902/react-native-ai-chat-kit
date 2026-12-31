@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+Upgrading needs no code changes. Every new feature is off until you use it.
+
+- **Backup models**: `fallbacks: [{ model }, { provider, apiKey, model }]` on the server (or `AI_FALLBACKS`) tries the next model when the main one can't be reached, is overloaded or is rate limited (HTTP 408, 429 and 5xx). It happens before the reply starts, works with tools and approvals across OpenAI, Claude and Gemini, and `onUsage` reports the model that answered.
+- **AI chat titles**: `useChatSessions({ generateTitle: createTitleGenerator({ url }) })` names each new chat after its first reply ("Weekend in Goa") instead of using the start of the first message. Turn it on at the server with `titles: true`, `titles: { model }` for a cheaper model, or `AI_TITLES`. Names the user gave are never replaced. `onUsage` marks these tokens with `purpose: 'title'`.
+- **Long-chat memory**: `memory: true` on the server (or `AI_MEMORY`) summarizes older messages once a chat passes 40, so the model keeps the context instead of losing everything before the last 100. The summary is written while the reply streams, saved on the message (`message.memory`), and sent instead of the messages it covers. Editing or deleting a covered message discards it. Tune with `{ model, after, keep }`. New `memory` stream event.
+- **One-command setup**: `npx react-native-ai-chat-kit init` adds a chat screen, a server (Expo Router API route or a small Node server) and an `.env.example` to your app. It never overwrites your files unless you pass `--force`.
+- **Chat sync across devices**: `createRemoteStore({ url, headers, storage, account })` for `useChatSessions`, with `createSyncHandler({ userId, storage })` on the server. Local first, so it is instant and works offline. Messages written on two devices at once are merged, not overwritten. Ready-made Postgres storage (`createPostgresSyncStorage`, `syncTableSql`), or bring your own. `ChatStore` gains optional `sync`, `subscribe` and `opened`.
+- `setMessages` also takes a function that gets the latest messages.
+
 ## 0.6.1
 
 - **Fix**: on the web in dark mode, replies could be light text on a white background, almost unreadable. It happened when the page was pre-rendered, which new Expo projects do (`web.output: "server"`). The chat now starts light to match the pre-rendered page, then switches to dark. iOS and Android were not affected. To skip the switch, set `colorScheme` to `"light"` or `"dark"` yourself.

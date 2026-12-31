@@ -156,6 +156,8 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
     }
     case 'usage':
       return { ...message, usage: chunk.usage };
+    case 'memory':
+      return chunk.memory ? { ...message, memory: chunk.memory } : message;
     case 'finish':
       return message.finishReason === chunk.reason ? message : { ...message, finishReason: chunk.reason };
     case 'error':

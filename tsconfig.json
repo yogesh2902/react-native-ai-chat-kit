@@ -24,6 +24,10 @@
     "src/__tests__/server.test.ts",
     "src/__tests__/server-tools.test.ts",
     "src/__tests__/server-v060.test.ts",
+    "src/__tests__/v070.test.ts",
+    "src/__tests__/sync.test.ts",
+    "src/__tests__/cli.test.ts",
+    "src/__tests__/memory.test.ts",
     "src/__tests__/phone-tools.test.ts",
     "src/__tests__/helpers/server.ts"
   ]

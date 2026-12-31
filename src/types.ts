@@ -163,8 +163,19 @@ export type ChatMessage = {
   model?: string;
   /** Assistant messages: why the reply ended. 'length' means it was cut off by the token limit. */
   finishReason?: FinishReason;
+  /** Assistant messages: a summary of older messages the server made during this reply (`memory` on the server). */
+  memory?: ChatMemory;
   /** Assistant messages: tokens used, when the server sends them (`sendUsage`). */
   usage?: ChatUsage;
+};
+
+/** Stands for the start of a long conversation, so it doesn't have to be sent again. */
+export type ChatMemory = {
+  summary: string;
+  /** Id of the last message it covers. */
+  through: string;
+  /** Fingerprint of the covered messages: if one changes, the summary is no longer used. */
+  key: string;
 };
 
 /** Tokens a reply used (summed over every model call it took). */
@@ -215,6 +226,11 @@ export type ChatChunk =
   | { type: 'finish'; reason: FinishReason }
   /** Tokens the reply used. */
   | { type: 'usage'; usage: ChatUsage }
+  /**
+   * A summary of the first `messages` messages of the request. `createStreamTransport` fills in
+   * `memory`, and sends the summary instead of those messages from then on.
+   */
+  | { type: 'memory'; summary: string; messages: number; memory?: ChatMemory }
   /** Answers to offer as buttons (quick replies), e.g. ['Window', 'Aisle']. */
   | { type: 'quick-replies'; replies: string[] }
   | { type: 'error'; message: string };

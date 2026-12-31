@@ -27,6 +27,12 @@ export type ChatStore = {
   remove(id: string): Promise<void>;
   /** Optional: delete everything. */
   clear?(): Promise<void>;
+  /** Optional, for stores shared with other devices: fetch their changes. Called on start and when the app returns to the front. */
+  sync?(): Promise<void>;
+  /** Optional: the screen now shows exactly this version of the chat, so what it saves next is a change to it. */
+  opened?(session: ChatSession): void;
+  /** Optional: be told which chats changed on another device. Returns a function that stops it. */
+  subscribe?(listener: (changedIds: string[]) => void): () => void;
 };
 
 /** Anything shaped like AsyncStorage: @react-native-async-storage/async-storage, MMKV adapters, localStorage wrappers. */

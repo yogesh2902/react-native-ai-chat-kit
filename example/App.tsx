@@ -37,6 +37,7 @@ import {
   isWebSpeechRecognitionAvailable,
   createStreamTransport,
   createFeedbackSender,
+  createTitleGenerator,
   darkTheme,
   lightTheme,
   useChatSessions,
@@ -65,6 +66,8 @@ import { WebFrame } from './WebFrame';
 // Set EXPO_PUBLIC_CHAT_URL to your backend to stream real responses.
 // Without it the demo uses a mock transport, so no API key is needed.
 const CHAT_URL = process.env.EXPO_PUBLIC_CHAT_URL;
+// Names new chats after the first reply (needs `titles: true` or AI_TITLES on the server).
+const generateTitle = CHAT_URL ? createTitleGenerator({ url: CHAT_URL }) : undefined;
 
 // Conversations are saved on the device, so they survive app restarts.
 const store = createKeyValueStore(AsyncStorage);
@@ -328,7 +331,7 @@ function Demo() {
   // /support shows the floating chat button, with its own separate conversation.
   const [showSupport, setShowSupport] = useState(false);
   const support = useChat({ transport });
-  const chat = useChatSessions({ transport, store, tools, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
+  const chat = useChatSessions({ transport, store, tools, generateTitle, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
   // Slash commands: type "/" in the composer. Prompt commands are expanded before sending;
   // onRun commands run app code instead.
   const commands = useMemo<ChatCommand[]>(

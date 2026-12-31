@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useChat, type UseChatOptions, type UseChatResult } from '../useChat';
 import { settleReasoning, settleToolCalls } from '../applyChunk';
-import type { ChatMessage } from '../types';
+import { createAppPresence } from '../recovery';
+import { getMessageText, type ChatMessage } from '../types';
 import { exportChat, messagesContain, type ExportOptions } from './export';
 import { derivePreview, deriveTitle, toMeta, type ChatSession, type ChatSessionMeta, type ChatStore } from './store';
 
@@ -20,6 +21,11 @@ export type UseChatSessionsOptions = UseChatOptions & {
   persistAttachmentData?: boolean;
   /** Automatically delete chats not updated in this many days (checked on mount). */
   maxAgeDays?: number;
+  /**
+   * Name each new chat after its first reply, e.g. `createTitleGenerator({ url })` or your own function.
+   * Until then (or if it fails) the title is the start of the first message. Never replaces a name the user gave.
+   */
+  generateTitle?: (messages: ChatMessage[]) => Promise<string | null | undefined>;
 };
 
 export type UseChatSessionsResult = UseChatResult & {
@@ -81,10 +87,12 @@ export function useChatSessions(options: UseChatSessionsOptions): UseChatSession
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  const activeRef = useRef<{ id: string; createdAt: number; title?: string; pinned?: boolean } | null>(null);
+  const activeRef = useRef<{ id: string; createdAt: number; title?: string; pinned?: boolean; titleAsked?: boolean } | null>(null);
   const lastSavedRef = useRef<ChatMessage[]>(chat.messages);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedModelRef = useRef(chat.model);
+  /** The open chat changed on another device, and the screen doesn't show it yet. */
+  const staleRef = useRef(false);
 
   const upsertMeta = useCallback((meta: ChatSessionMeta) => {
     setSessions((prev) => [meta, ...prev.filter((s) => s.id !== meta.id)].sort((a, b) => b.updatedAt - a.updatedAt));
@@ -139,6 +147,43 @@ export function useChatSessions(options: UseChatSessionsOptions): UseChatSession
     }
   }, [chat.messages, chat.isStreaming, flushSave, streamingSaveIntervalMs]);
 
+  /** Ask for a title once, after a new chat's first reply. */
+  const nameChat = useCallback(async () => {
+    const { generateTitle, onError } = optionsRef.current;
+    const active = activeRef.current;
+    const messages = chatRef.current.messages;
+    const last = messages[messages.length - 1];
+    if (!generateTitle || !active || active.title !== undefined || active.titleAsked) return;
+    if (last?.role !== 'assistant' || last.status === 'error' || !getMessageText(last).trim()) return;
+    active.titleAsked = true;
+    const { id } = active;
+    const placeholder = deriveTitle(messages);
+    try {
+      const title = (await generateTitle(messages))?.trim();
+      if (!title) return;
+      // Meanwhile the user may have renamed, left, reopened or deleted this chat.
+      const current = activeRef.current;
+      if (current?.id === id) {
+        if (current.title !== undefined && current.title !== placeholder) return;
+        current.title = title;
+        lastSavedRef.current = [];
+        await flushSave();
+        return;
+      }
+      const session = await storeRef.current.load(id);
+      if (!session || session.title !== placeholder) return;
+      const updated = { ...session, title };
+      upsertMeta(toMeta(updated));
+      await storeRef.current.save(updated);
+    } catch (e) {
+      onError?.(e instanceof Error ? e : new Error(String(e)));
+    }
+  }, [flushSave, upsertMeta]);
+
+  useEffect(() => {
+    if (!chat.isStreaming) void nameChat();
+  }, [chat.messages, chat.isStreaming, nameChat]);
+
   // Picking another model in an open chat saves that choice with it.
   useEffect(() => {
     if (savedModelRef.current === chat.model) return;
@@ -161,6 +206,8 @@ export function useChatSessions(options: UseChatSessionsOptions): UseChatSession
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    staleRef.current = false;
+    if (session) storeRef.current.opened?.(session);
     activeRef.current = session ? { id: session.id, createdAt: session.createdAt, title: session.title, pinned: session.pinned } : null;
     setActiveSessionId(session?.id ?? null);
     const messages = session?.messages ?? [];
@@ -310,6 +357,47 @@ export function useChatSessions(options: UseChatSessionsOptions): UseChatSession
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Stores shared with other devices: follow their changes.
+  const showLatest = useCallback(async () => {
+    const id = activeRef.current?.id;
+    const settled = () => activeRef.current?.id === id && !chatRef.current.isStreaming && chatRef.current.messages === lastSavedRef.current;
+    if (!id || !staleRef.current || !settled()) return; // tried again once the reply is done
+    const session = await storeRef.current.load(id);
+    if (!session || !settled()) return;
+    // A message sent this very moment isn't rendered yet, so ask the chat itself whether anything is unsaved.
+    let current = false;
+    chatRef.current.setMessages((messages) => {
+      current = messages === lastSavedRef.current;
+      return current ? session.messages : messages;
+    });
+    if (current) switchTo(session);
+  }, [switchTo]);
+
+  useEffect(() => {
+    if (!store.subscribe && !store.sync) return;
+    const unsubscribe = store.subscribe?.((ids) => {
+      void refreshSessions().catch(() => {});
+      if (activeRef.current && ids.includes(activeRef.current.id)) {
+        staleRef.current = true;
+        void showLatest();
+      }
+    });
+    const sync = () => void store.sync?.().catch((e) => optionsRef.current.onError?.(e instanceof Error ? e : new Error(String(e))));
+    sync();
+    const presence = createAppPresence();
+    const stopPresence = presence.start();
+    const stopListening = presence.onReturn(sync);
+    return () => {
+      unsubscribe?.();
+      stopListening();
+      stopPresence();
+    };
+  }, [store, refreshSessions, showLatest]);
+
+  useEffect(() => {
+    if (!chat.isStreaming) void showLatest();
+  }, [chat.messages, chat.isStreaming, showLatest]);
 
   // Save on unmount so nothing typed is lost.
   useEffect(() => () => void flushSave(), [flushSave]);

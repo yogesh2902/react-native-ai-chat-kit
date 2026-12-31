@@ -23,6 +23,8 @@ export { useChatSessions } from './sessions/useChatSessions';
 export type { UseChatSessionsOptions, UseChatSessionsResult } from './sessions/useChatSessions';
 export { createKeyValueStore, createMemoryStore, deriveTitle, derivePreview } from './sessions/store';
 export type { ChatStore, ChatSession, ChatSessionMeta, KeyValueStorage } from './sessions/store';
+export { createRemoteStore } from './sessions/remoteStore';
+export type { RemoteStore, RemoteStoreOptions } from './sessions/remoteStore';
 export { groupSessionsByDate, formatSessionTime, filterSessions } from './sessions/groupSessions';
 export { exportChat, messagesContain } from './sessions/export';
 export type { ExportOptions } from './sessions/export';
@@ -109,6 +111,8 @@ export { texToUnicode } from './markdown/math';
 export { createStreamTransport, toSimpleMessages } from './transports/stream';
 export { createFeedbackSender } from './transports/feedback';
 export type { FeedbackSenderOptions } from './transports/feedback';
+export { createTitleGenerator } from './transports/titles';
+export type { TitleGeneratorOptions } from './transports/titles';
 export { createStreamingSpeaker } from './speech/streamingSpeaker';
 export type { StreamingSpeaker, StreamingSpeakerOptions } from './speech/streamingSpeaker';
 export type { StreamTransportOptions, StreamRequestInfo, SimpleMessage, SimpleAttachment, SimpleToolCall } from './transports/stream';
@@ -156,6 +160,7 @@ export { getMessageText } from './types';
 export type {
   ChatMessage,
   ChatChunk,
+  ChatMemory,
   FinishReason,
   ChatUsage,
   ChatRole,

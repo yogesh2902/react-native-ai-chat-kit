@@ -11,6 +11,8 @@ import type { ToolCallRequest, ToolOutput } from './turns';
 export type ResumeState = {
   v: 1;
   provider: ProviderName;
+  /** The model that started the reply. */
+  model?: string;
   /** Provider-format turns of this reply so far, ending with the assistant turn that made the calls. */
   turns: unknown[];
   /** Calls from that turn that already ran (they didn't need approval). */

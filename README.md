@@ -101,9 +101,23 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 📈 **Charts in replies**: bar, line and pie charts drawn in the chat, with no extra packages.
 - 🔄 **Background recovery**: switch apps in the middle of a reply and it finishes when you come back, instead of showing an error.
 - 💬 **Floating chat button**: a support-style button that opens the chat over any screen, with an unread badge.
+- 🛟 **Backup models**: if the AI provider is down or overloaded, the server answers with another model.
+- 🏷️ **AI chat titles**: chats in the history get short names ("Weekend in Goa") after the first reply.
+- 🧠 **Long-chat memory**: older messages are summarized, so the AI still knows what you said 200 messages ago.
+- ☁️ **Chat sync**: the user's chats on all their devices, offline first, through your own server.
 - 🧪 **Mock transport** for demos, tests and building UI without an API key.
 
 ## Install
+
+**Fastest start:** in the folder of your Expo or React Native app, run
+
+```sh
+npx react-native-ai-chat-kit init
+```
+
+It asks for your AI provider, installs the package, and adds a chat screen, a chat server and an `.env.example`. With Expo Router the server is an API route in the same app; otherwise it's a small Node.js file. Existing files are left alone. For scripts: `--yes`, `--provider`, `--model`, `--server expo|node|none`, `--no-install`, `--force`.
+
+**Or by hand:**
 
 ```sh
 npm install react-native-ai-chat-kit
@@ -178,6 +192,9 @@ Copy-paste templates for Next.js, Cloudflare and plain Node, plus an `env.exampl
 | `AI_BASE_URL` | optional: an OpenAI-compatible API |
 | `AI_CHARTS` | optional: `true` lets the model answer with charts |
 | `AI_APP_TOOLS` | optional: `true`, or names separated by commas, lets the model use the app's phone tools (see below) |
+| `AI_FALLBACKS` | optional: backup models separated by commas, as `model` or `provider:model` (see below) |
+| `AI_MEMORY` | optional: `true`, or a cheaper model's id, summarizes older messages in long chats (see below) |
+| `AI_TITLES` | optional: `true`, or a cheaper model's id, writes chat titles (see [Chat history](#chat-history-previous-conversations)) |
 | `CHAT_ACCESS_TOKEN` | optional: require `Authorization: Bearer <token>` from the app |
 
 **3. Point the app at it:**
@@ -259,6 +276,41 @@ createChatHandler({
 - **Quick replies** add a small built-in tool. When the model asks something with a few likely answers, it offers them and the reply ends; the app shows buttons, and the tapped one is sent as the user's answer. Your own backend can send them too: `data: {"type":"quick-replies","replies":["Window","Aisle"]}`.
 - **Prompt caching** sends Claude a cache marker that moves forward with the conversation, so each follow-up re-reads earlier turns at about a tenth of the price. `onUsage` shows `cachedInputTokens` and `cacheWriteTokens`. Set `promptCaching: false` (or `AI_PROMPT_CACHING=false`) to turn it off.
 - **Feedback** posted by the app's `createFeedbackSender` arrives at the same endpoint; `authorize` still applies. Without `onFeedback`, feedback requests get a 404.
+
+#### Backup models
+
+```ts
+createChatHandler({
+  provider: 'anthropic',
+  apiKey: process.env.ANTHROPIC_API_KEY!,
+  model: 'claude-sonnet-5-5',
+  fallbacks: [
+    { model: 'claude-haiku-5-5' }, // same provider and key
+    { provider: 'openai', apiKey: process.env.OPENAI_API_KEY!, model: process.env.OPENAI_MODEL! },
+  ],
+});
+```
+
+- The next model is tried when one can't be reached, times out, is rate limited or has a server error (HTTP 408, 429, 5xx). A wrong key or a bad request is reported right away, so mistakes don't stay hidden.
+- It only happens before the reply starts. A reply that breaks off halfway keeps its text and shows Retry and Continue as usual. With tools, the whole reply stays with the model that started it.
+- With environment variables: `AI_FALLBACKS=claude-haiku-5-5,openai:<model>`. Another provider's key comes from its own variable, such as `OPENAI_API_KEY`.
+- `onUsage` reports the provider and model that answered.
+
+#### Long-chat memory
+
+By default the model sees the last 100 messages (`maxMessages`) and nothing before. With `memory`, older messages are summarized instead of dropped:
+
+```ts
+createChatHandler({
+  // …
+  memory: true, // or { model: 'claude-haiku-5-5', after: 40, keep: 20 }
+});
+```
+
+- Once a request has more than `after` messages, all but the newest `keep` become a short summary of facts, decisions and open questions. The next summary builds on the previous one.
+- The summary is usually written while the reply streams, so nobody waits for it. In a chat that is already longer than `maxMessages`, the first reply waits for it.
+- No database needed: the app keeps the summary with the chat (`message.memory`) and sends it instead of the older messages, which also makes requests smaller. The user still sees every message. If a message it covers is edited or deleted, the summary is thrown away and made again.
+- It works with `createStreamTransport`'s default body and the built-in server. `onUsage` marks the tokens with `purpose: 'memory'`.
 
 #### Usage and rate limits
 
@@ -756,10 +808,57 @@ function Assistant() {
 - **`useChatSessions`** returns everything `useChat` does, plus `sessions`, `activeSessionId`, `newSession()`, `openSession(id)`, `deleteSession(id)`, `renameSession(id, title)`, `clearSessions()` and `deleteSessionsOlderThan(days)`.
 - **Clean up old chats**: delete one by long-pressing it, wipe everything with `clearSessions()` (pass it as `onClearAll` to show a "Clear all chats" button with confirmation), or set `maxAgeDays: 30` to auto-delete stale chats on startup.
 - Titles come from the first message, and previews from the last one.
+- **AI titles** (optional): set `titles: true` on the server handler (or `titles: { model: 'claude-haiku-5-5' }` for a cheaper model, or `AI_TITLES`), then pass a generator. Each new chat is named once, after its first reply; names the user gave are never replaced. If it fails, the first-message title stays and `onError` is called.
+
+  ```tsx
+  const generateTitle = createTitleGenerator({ url: CHAT_URL }); // takes `headers` too, or write your own: async (messages) => 'Title'
+  const chat = useChatSessions({ transport, store, generateTitle });
+  ```
+
+  With `rateLimit`, titles have their own count, so they never use up a reply. `onUsage` marks them with `purpose: 'title'`.
 - Saving happens on every reply, and is throttled while tokens stream, so nothing is lost if the app is killed mid-answer.
 - Switching chats mid-reply stops the reply and saves what arrived so far.
 - **`<ChatHistory />`** groups chats ChatGPT-style (Today, Yesterday, Previous 7 days…), with search and long-press to delete.
-- Bring your own storage by implementing `ChatStore` (`list`, `load`, `save`, `remove`), e.g. to sync chats to your backend.
+- Bring your own storage by implementing `ChatStore` (`list`, `load`, `save`, `remove`). To sync chats across devices, use the ready-made store below.
+
+### Sync across devices
+
+Chats follow the user to every phone, tablet and browser they sign in on. You need a server with a database, and a way to know who the user is.
+
+**On the server**, next to the chat route:
+
+```ts
+// app/api/chats/route.ts
+import { createPostgresSyncStorage, createSyncHandler } from 'react-native-ai-chat-kit/server';
+
+const handler = createSyncHandler({
+  userId: async (request) => (await getSession(request))?.user.id, // your auth; nothing → 401
+  storage: createPostgresSyncStorage({ query: (text, values) => pool.query(text, values) }),
+});
+export const POST = handler;
+export const OPTIONS = handler;
+```
+
+Create the table once, in a migration, with the SQL from `syncTableSql()`. For another database, implement `SyncStorage` (`list`, `get`, and a `put` that only writes if the stored version is the expected one). `createMemorySyncStorage()` is there for trying it out.
+
+**In the app**, swap the store:
+
+```tsx
+const store = createRemoteStore({
+  url: 'https://your-app.com/api/chats',
+  headers: async () => ({ Authorization: `Bearer ${await getToken()}` }),
+  storage: AsyncStorage, // the copy on the device
+  account: user.id, // keeps accounts on one phone apart
+});
+const chat = useChatSessions({ transport, store });
+```
+
+Create the store once per signed-in user (`useMemo`), and give the component a `key={user.id}` so it starts fresh when the account changes.
+
+- **Local first**: chats open instantly and work offline. Changes are sent a moment later, or when the connection is back. Changes from other devices arrive on start and when the app returns to the front; call `store.sync()` for more, e.g. on pull-to-refresh or a push notification.
+- **Nothing gets lost**: if a chat was continued on two devices at once, both sets of messages are kept, in the order they were written. Deleting a chat deletes it everywhere, unless another device wrote in it in the meantime.
+- **Photos and PDFs** stay on the device they were added on; other devices get the messages around them, but can't show or discuss the file.
+- **Signing out** doesn't erase the copy on the device. Call `AsyncStorage.clear()`, or remove the keys starting with `ai-chat-kit-sync:`, if it should.
 
 ## API
 
