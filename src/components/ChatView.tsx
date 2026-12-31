@@ -57,6 +57,8 @@ import type {
 } from './customization';
 import { ToolCallCard } from './ToolCallCard';
 import { createStreamingSpeaker, type StreamingSpeaker } from '../speech/streamingSpeaker';
+import { canHover } from './hover';
+import { withoutSymbol } from './Icon';
 import { MessageBubble } from './MessageBubble';
 import { useKeyboardInset } from './useKeyboardInset';
 
@@ -238,6 +240,20 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
   direction?: 'ltr' | 'rtl' | 'auto';
   /** Message actions as a compact icon toolbar ('icons', default) or text buttons ('labels'). */
   actionsStyle?: 'icons' | 'labels';
+  /**
+   * On wide screens, keep the chat in a centered column of this width, so lines stay easy to read.
+   * Default 760. `false` uses the whole width.
+   */
+  contentWidth?: number | false;
+  /** Where a chat that doesn't fill the screen starts. Default 'top'; 'bottom' puts it right above the input. */
+  shortChats?: 'top' | 'bottom';
+  /**
+   * The time, model and buttons under messages. 'latest' (default): only on the newest ones; older messages
+   * show them on hover, or in the long-press menu on touch screens. 'all': on every message.
+   */
+  messageDetails?: 'latest' | 'all';
+  /** Space to keep free at the bottom for a floating button over the chat, e.g. `LAUNCHER_SPACE` for a ChatLauncher. */
+  floatingButtonSpace?: number;
   /** Fade new messages in. Default true (off automatically with Reduce Motion). */
   animations?: boolean;
 
@@ -362,6 +378,10 @@ function ChatViewInner({
   autoRetry = true,
   direction = 'auto',
   actionsStyle = 'icons',
+  contentWidth = 760,
+  shortChats = 'top',
+  messageDetails = 'latest',
+  floatingButtonSpace = 0,
   animations = true,
   reasoning = 'collapsed',
   showSources = true,
@@ -819,6 +839,18 @@ function ChatViewInner({
     [messageActions],
   );
   const menuEnabled = !!messageActions || (allowDelete && !!deleteMessage) || allowReply || (editAnyMessage && allowEdit && !!editMessage);
+  // Older messages keep their buttons out of the way. Without a mouse, the menu has them instead.
+  const isQuiet = useCallback(
+    (message: ChatMessage) =>
+      messageDetails === 'latest' && message.id !== lastAssistantId && message.id !== lastUserId && message.status !== 'streaming' && message.status !== 'queued',
+    [messageDetails, lastAssistantId, lastUserId],
+  );
+  const touchMenu = messageDetails === 'latest' && !canHover();
+  const hasMenu = useCallback(
+    (message: ChatMessage) =>
+      menuEnabled || (touchMenu && isQuiet(message) && (!!onCopyMessage || (message.role === 'assistant' && (!!onFeedback || !!speech)))),
+    [menuEnabled, touchMenu, isQuiet, onCopyMessage, onFeedback, speech],
+  );
   const [menuMessage, setMenuMessage] = useState<ChatMessage | null>(null);
   const openMenu = useCallback(
     (message: ChatMessage) => {
@@ -831,19 +863,35 @@ function ChatViewInner({
     if (!menuMessage) return [];
     const text = replaceCharts(getMessageText(menuMessage)); // charts copy as tables
     const items: MessageMenuItem[] = [];
-    if (allowReply && menuMessage.status !== 'streaming') items.push({ key: 'reply', icon: '↩\uFE0E', label: labels.reply, onPress: () => startReply(menuMessage) });
-    if (onCopyMessage && text) items.push({ key: 'copy', icon: '⧉', label: labels.copy, onPress: () => onCopyMessage(text) });
+    const moved = touchMenu && isQuiet(menuMessage) && menuMessage.role === 'assistant';
+    if (allowReply && menuMessage.status !== 'streaming') items.push({ key: 'reply', icon: 'reply', label: labels.reply, onPress: () => startReply(menuMessage) });
+    if (onCopyMessage && text) items.push({ key: 'copy', icon: 'copy', label: labels.copy, onPress: () => onCopyMessage(text) });
+    if (moved && speech && text) {
+      const on = menuMessage.id === speakingId;
+      items.push({ key: 'listen', icon: on ? 'stop' : 'listen', label: withoutSymbol(on ? labels.stopSpeaking : labels.listen), onPress: () => onSpeak(menuMessage) });
+    }
+    if (moved && onFeedback && menuMessage.status !== 'error') {
+      const { rating } = menuMessage;
+      items.push(
+        { key: 'up', icon: 'thumbUp', label: labels.helpful, selected: rating === 'up', onPress: () => handleFeedback(menuMessage, rating === 'up' ? null : 'up') },
+        { key: 'down', icon: 'thumbDown', label: labels.notHelpful, selected: rating === 'down', onPress: () => handleFeedback(menuMessage, rating === 'down' ? null : 'down') },
+      );
+    }
     if (menuMessage.role === 'user' && allowEdit && editMessage && (editAnyMessage || menuMessage.id === lastUserId) && !isStreaming) {
-      items.push({ key: 'edit', icon: '✎', label: labels.edit, onPress: () => startEdit(menuMessage) });
+      items.push({ key: 'edit', icon: 'edit', label: labels.edit, onPress: () => startEdit(menuMessage) });
     }
     for (const action of actionsFor(menuMessage)) {
       items.push({ key: `custom:${action.key}`, icon: action.icon, label: action.label, destructive: action.destructive, onPress: () => action.onPress(menuMessage) });
     }
     if (allowDelete && deleteMessage) {
-      items.push({ key: 'delete', icon: '🗑', label: labels.deleteMessage, destructive: true, onPress: () => deleteMessage(menuMessage.id) });
+      items.push({ key: 'delete', icon: 'trash', label: labels.deleteMessage, destructive: true, onPress: () => deleteMessage(menuMessage.id) });
     }
     return items;
-  }, [menuMessage, onCopyMessage, labels, allowEdit, editMessage, lastUserId, isStreaming, startEdit, actionsFor, allowDelete, deleteMessage, allowReply, startReply, editAnyMessage]);
+  }, [menuMessage, onCopyMessage, labels, allowEdit, editMessage, lastUserId, isStreaming, startEdit, actionsFor, allowDelete, deleteMessage, allowReply, startReply, editAnyMessage, touchMenu, isQuiet, speech, speakingId, onSpeak, onFeedback, handleFeedback]);
+  const menuHeading =
+    menuMessage && touchMenu && isQuiet(menuMessage)
+      ? [showTimestamps ? formatTime(new Date(menuMessage.createdAt)) : undefined, menuMessage.model ? modelNames.get(menuMessage.model) : undefined].filter(Boolean).join(' · ')
+      : undefined;
 
   // Offline banner, and retrying a reply that failed for lack of network once we're back.
   const [online, setOnline] = useState(() => network?.isOnline?.() ?? true);
@@ -905,7 +953,8 @@ function ChatViewInner({
           typingIndicator={typingIndicator}
           streamingCursor={cursor}
           inlineActions={item.role === 'assistant' ? actionsFor(item).filter((a) => a.inline) : undefined}
-          onLongPress={menuEnabled ? openMenu : undefined}
+          onLongPress={hasMenu(item) ? openMenu : undefined}
+          quiet={isQuiet(item)}
           timestamp={showTimestamps && item.status !== 'streaming' ? formatTime(new Date(item.createdAt)) : undefined}
           message={item.id === lastAssistantId ? withFollowUps(item) : item}
           isLast={item.id === lastAssistantId}
@@ -955,7 +1004,8 @@ function ChatViewInner({
       typingIndicator,
       cursor,
       actionsFor,
-      menuEnabled,
+      hasMenu,
+      isQuiet,
       openMenu,
       showTimestamps,
       formatTime,
@@ -1021,6 +1071,7 @@ function ChatViewInner({
   }, []);
 
   const empty = messages.length === 0;
+  const column = [styles.column, { maxWidth: contentWidth || undefined }];
   const rootRef = useRef<React.ComponentRef<typeof View>>(null);
   const keyboard = useKeyboardInset(rootRef);
   const rootStyle = [styles.root, { backgroundColor: theme.colors.background, direction: dir } as const, style];
@@ -1030,18 +1081,18 @@ function ChatViewInner({
       {header}
       {empty && welcome && !emptyState ? (
         <Pressable style={styles.welcome} onPress={Keyboard.dismiss} accessible={false}>
-          <WelcomeScreen config={welcome} onSend={sendText} />
+          <WelcomeScreen config={welcome} onSend={sendText} bottomSpace={floatingButtonSpace} />
         </Pressable>
       ) : empty ? (
         // Tapping empty space closes the keyboard (the message list does this on its own).
-        <Pressable style={styles.empty} onPress={Keyboard.dismiss} accessible={false}>
+        <Pressable style={[styles.empty, { paddingBottom: floatingButtonSpace }]} onPress={Keyboard.dismiss} accessible={false}>
           {emptyState ?? (
             <Text style={[{ color: theme.colors.text, fontSize: theme.fontSize * 1.4, textAlign: 'center' }, fontStyle(theme, 'bold')]}>
               {labels.emptyTitle}
             </Text>
           )}
           {suggestions?.length ? (
-            <View style={styles.suggestions}>
+            <View style={[styles.suggestions, column]}>
               {suggestions.map((s) => (
                 <Pressable
                   key={s}
@@ -1076,7 +1127,14 @@ function ChatViewInner({
               listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: true });
               setTimeout(() => listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }), 250);
             }}
-            contentContainerStyle={[styles.listContent, custom.listContent]}
+            contentContainerStyle={[
+              styles.listContent,
+              column,
+              // Inverted: the end of the content is at the top, and paddingTop is at the bottom.
+              shortChats === 'top' && styles.fromTop,
+              { paddingTop: 12 + floatingButtonSpace },
+              custom.listContent,
+            ]}
             initialNumToRender={12}
             maxToRenderPerBatch={10}
             windowSize={9}
@@ -1110,13 +1168,15 @@ function ChatViewInner({
         </View>
       )}
       {network && (!online || reconnecting) ? (
-        <View
-          accessibilityLiveRegion="polite"
-          style={[styles.banner, { backgroundColor: online ? theme.colors.success : theme.colors.text }]}
-        >
-          <Text style={[styles.bannerText, { color: theme.colors.background }, fontStyle(theme, 'bold')]}>
-            {online ? labels.reconnecting : queuedCount ? labels.offlineQueued(queuedCount) : labels.offline}
-          </Text>
+        <View style={column}>
+          <View
+            accessibilityLiveRegion="polite"
+            style={[styles.banner, { backgroundColor: online ? theme.colors.success : theme.colors.text }]}
+          >
+            <Text style={[styles.bannerText, { color: theme.colors.background }, fontStyle(theme, 'bold')]}>
+              {online ? labels.reconnecting : queuedCount ? labels.offlineQueued(queuedCount) : labels.offline}
+            </Text>
+          </View>
         </View>
       ) : null}
       {messagesLeft !== undefined ? (
@@ -1160,6 +1220,7 @@ function ChatViewInner({
             />
           ) : undefined
         }
+        contentWidth={contentWidth}
         onStop={stop}
         isStreaming={isStreaming}
         placeholder={placeholder}
@@ -1176,8 +1237,8 @@ function ChatViewInner({
         autoSendVoice={autoSendVoice}
         {...composerProps}
       />
-      {menuEnabled ? (
-        <MessageMenu message={menuMessage} items={menuItems} onClose={() => setMenuMessage(null)} bottomInset={bottomInset} />
+      {menuEnabled || touchMenu ? (
+        <MessageMenu message={menuMessage} heading={menuHeading || undefined} items={menuItems} onClose={() => setMenuMessage(null)} bottomInset={bottomInset} />
       ) : null}
       {reasonList.length && onFeedback ? (
         <MessageMenu
@@ -1235,6 +1296,8 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   listWrap: { flex: 1 },
   listContent: { paddingVertical: 12 },
+  fromTop: { flexGrow: 1, justifyContent: 'flex-end' },
+  column: { width: '100%', alignSelf: 'center' },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 },
   welcome: { flex: 1 },
   dateRow: { alignItems: 'center', paddingVertical: 8 },

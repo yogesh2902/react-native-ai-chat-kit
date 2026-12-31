@@ -65,6 +65,8 @@ export type ComposerProps = {
   onCancelReply?: () => void;
   /** Rendered above the input box, left-aligned (ChatView puts the model picker here). */
   topAccessory?: React.ReactNode;
+  /** Keep the input in a centered column of this width. ChatView sets it. */
+  contentWidth?: number | false;
   /** Slash commands suggested while typing `/…`. */
   commands?: ChatCommand[];
   /** Shows a voice-conversation button next to the mic. */
@@ -102,6 +104,7 @@ export function Composer({
   replyingTo,
   onCancelReply,
   topAccessory,
+  contentWidth,
   commands,
   onVoiceMode,
   defaultText = '',
@@ -283,6 +286,7 @@ export function Composer({
 
   return (
     <View style={[styles.wrap, { paddingBottom: 10 + bottomInset, borderTopColor: colors.border, backgroundColor: colors.background }, style]}>
+     <View style={[styles.content, { maxWidth: contentWidth || undefined }]}>
       {error ? (
         <Text accessibilityLiveRegion="polite" style={[styles.error, { color: colors.danger }, regular]}>
           {error}
@@ -291,7 +295,7 @@ export function Composer({
 
       {editing ? (
         <View style={[styles.editBanner, { borderColor: colors.border }]}>
-          <Text style={[{ color: colors.textMuted, fontSize: 13 }, fontStyle(theme, 'bold')]}>✎ {labels.editing}</Text>
+          <Text style={[{ color: colors.textMuted, fontSize: 13 }, fontStyle(theme, 'bold')]}>{labels.editing}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={labels.cancelEdit}
@@ -484,6 +488,7 @@ export function Composer({
           {actionButton}
         </View>
       </View>
+     </View>
     </View>
   );
 }
@@ -599,6 +604,7 @@ const styles = StyleSheet.create({
   fileText: { flexShrink: 1 },
   remove: { position: 'absolute', top: -6, right: -6, width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   removeText: { fontSize: 11, fontWeight: '800' },
+  content: { width: '100%', alignSelf: 'center' },
   row: { flexDirection: 'row', alignItems: 'flex-end' },
   attach: { width: 32, height: 34, alignItems: 'center', justifyContent: 'center' },
   attachIcon: { fontSize: 22, fontWeight: '400' },

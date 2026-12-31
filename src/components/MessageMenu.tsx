@@ -2,12 +2,16 @@ import React, { useRef } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useChatLabels } from '../labels';
 import { fontStyle, useChatTheme } from '../theme';
+import { ChatIcon, isChatIcon } from './Icon';
 import type { ChatMessage } from '../types';
 
 export type MessageMenuItem = {
   key: string;
   label: string;
+  /** A built-in icon's name, or an emoji / short text. */
   icon?: string;
+  /** Already on, e.g. the rating the user gave. */
+  selected?: boolean;
   destructive?: boolean;
   onPress: () => void;
 };
@@ -82,6 +86,7 @@ export function MessageMenu({
               key={item.key}
               accessibilityRole="button"
               accessibilityLabel={item.label}
+              accessibilityState={item.selected === undefined ? undefined : { selected: item.selected }}
               onPress={() => {
                 if (Platform.OS === 'ios') {
                   pending.current = item.onPress;
@@ -93,7 +98,13 @@ export function MessageMenu({
               }}
               style={({ pressed }) => [styles.item, { backgroundColor: pressed ? colors.inputBackground : 'transparent' }]}
             >
-              {item.icon ? <Text style={styles.icon}>{item.icon}</Text> : null}
+              {isChatIcon(item.icon) ? (
+                <View style={styles.iconBox}>
+                  <ChatIcon name={item.icon} size={20} color={item.destructive ? colors.danger : item.selected ? colors.accent : colors.text} />
+                </View>
+              ) : item.icon ? (
+                <Text style={[styles.icon, { color: item.destructive ? colors.danger : colors.text }]}>{item.icon}</Text>
+              ) : null}
               <Text style={[{ color: item.destructive ? colors.danger : colors.text, fontSize: theme.fontSize }, fontStyle(theme)]}>{item.label}</Text>
             </Pressable>
           ))}
@@ -117,6 +128,7 @@ const styles = StyleSheet.create({
   handle: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, marginBottom: 8 },
   heading: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8 },
   item: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 10 },
+  iconBox: { width: 24, alignItems: 'center' },
   icon: { fontSize: 18, width: 24, textAlign: 'center' },
   cancel: { justifyContent: 'center', marginTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderRadius: 0 },
 });

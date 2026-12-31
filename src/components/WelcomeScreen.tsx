@@ -6,14 +6,14 @@ import { FadeIn, usePressScale } from './animations';
 import type { WelcomeCard, WelcomeConfig } from './customization';
 
 /** The empty-chat screen built from `welcome`: logo, greeting and tappable starter cards. */
-export function WelcomeScreen({ config, onSend }: { config: WelcomeConfig; onSend: (text: string) => void }) {
+export function WelcomeScreen({ config, onSend, bottomSpace = 0 }: { config: WelcomeConfig; onSend: (text: string) => void; bottomSpace?: number }) {
   const theme = useChatTheme();
   const labels = useChatLabels();
   const { colors } = theme;
   const grid = (config.cardLayout ?? 'grid') === 'grid';
 
   return (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 24 + bottomSpace }]} keyboardShouldPersistTaps="handled">
       <FadeIn distance={12} duration={380} style={styles.hero}>
         {config.logo ? (
           <View style={styles.logoWrap}>

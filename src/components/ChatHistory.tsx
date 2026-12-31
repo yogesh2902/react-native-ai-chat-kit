@@ -13,11 +13,12 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { filterSessions, formatSessionTime, groupSessionsByDate } from '../sessions/groupSessions';
-import type { ChatSessionMeta } from '../sessions/store';
+import { readableMath, type ChatSessionMeta } from '../sessions/store';
 import { ChatLabelsContext, mergeLabels, useChatLabels, type ChatLabelsOverrides } from '../labels';
 import { isRTLLanguage, labelsForLanguage, type ChatLanguage } from '../locales';
 import { fontStyle, useChatTheme } from '../theme';
 import { ChatThemeProvider, type ThemeProps } from './ChatThemeProvider';
+import { ChatIcon, withoutSymbol } from './Icon';
 import { MessageMenu, type MessageMenuItem } from './MessageMenu';
 
 export type ChatHistoryItemRenderProps = {
@@ -138,12 +139,12 @@ function ChatHistoryInner({
   if (menuSession) {
     const target = menuSession;
     if (onPin) {
-      menuItems.push({ key: 'pin', icon: '📌', label: target.pinned ? labels.unpin : labels.pin, onPress: () => onPin(target.id, !target.pinned) });
+      menuItems.push({ key: 'pin', icon: 'pin', label: target.pinned ? labels.unpin : labels.pin, onPress: () => onPin(target.id, !target.pinned) });
     }
     // MessageMenu runs these after its sheet has closed, so the dialog / share sheet can open.
-    if (onRename) menuItems.push({ key: 'rename', icon: '✎', label: labels.rename, onPress: () => setRenaming({ id: target.id, text: target.title }) });
-    if (onExport) menuItems.push({ key: 'export', icon: '⇪', label: labels.exportChat, onPress: () => onExport(target.id) });
-    if (onDelete) menuItems.push({ key: 'delete', icon: '🗑', label: labels.delete, destructive: true, onPress: () => setConfirmingId(target.id) });
+    if (onRename) menuItems.push({ key: 'rename', icon: 'edit', label: labels.rename, onPress: () => setRenaming({ id: target.id, text: target.title }) });
+    if (onExport) menuItems.push({ key: 'export', icon: 'share', label: labels.exportChat, onPress: () => onExport(target.id) });
+    if (onDelete) menuItems.push({ key: 'delete', icon: 'trash', label: labels.delete, destructive: true, onPress: () => setConfirmingId(target.id) });
   }
   const { colors } = theme;
   const regular = fontStyle(theme);
@@ -159,7 +160,7 @@ function ChatHistoryInner({
         {onNewChat ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={labels.newChat.replace(/^\W+\s*/, '')}
+            accessibilityLabel={withoutSymbol(labels.newChat)}
             onPress={onNewChat}
             style={({ pressed }) => [styles.newButton, { backgroundColor: colors.accent, opacity: pressed ? 0.7 : 1 }]}
           >
@@ -262,7 +263,7 @@ function ChatHistoryInner({
               <View style={styles.rowWrap}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`${item.title}. ${item.preview}`}
+                  accessibilityLabel={`${item.title}. ${readableMath(item.preview)}`}
                   accessibilityState={{ selected: active }}
                   accessibilityHint={hasActions ? labels.longPressForActions : onDelete ? labels.longPressToDelete : undefined}
                   onPress={() => (confirming ? setConfirmingId(null) : onSelect(item.id))}
@@ -276,7 +277,11 @@ function ChatHistoryInner({
                 >
                   <View style={styles.rowText}>
                     <View style={styles.rowTop}>
-                      {item.pinned ? <Text style={styles.pinIcon}>📌</Text> : null}
+                      {item.pinned ? (
+                        <View>
+                          <ChatIcon name="pin" size={13} color={colors.textMuted} />
+                        </View>
+                      ) : null}
                       <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }, bold]}>
                         {item.title}
                       </Text>
@@ -286,7 +291,7 @@ function ChatHistoryInner({
                     </View>
                     {item.preview ? (
                       <Text numberOfLines={1} style={[styles.preview, { color: colors.textMuted }, regular]}>
-                        {item.preview}
+                        {readableMath(item.preview)}
                       </Text>
                     ) : null}
                   </View>
@@ -382,9 +387,9 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, paddingHorizontal: 8, paddingTop: 18, paddingBottom: 6 },
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 10 },
   rowText: { flex: 1 },
-  rowTop: { flexDirection: 'row', alignItems: 'center' },
+  rowTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowTitle: { flex: 1, fontSize: 15, fontWeight: '600' },
-  time: { fontSize: 12, marginLeft: 8 },
+  time: { fontSize: 12 },
   preview: { fontSize: 13, marginTop: 2 },
   rowWrap: { flexDirection: 'row', alignItems: 'center' },
   rowMain: { flex: 1 },
@@ -395,7 +400,7 @@ const styles = StyleSheet.create({
   clearActions: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
   clearButton: { borderRadius: 8, paddingHorizontal: 16, paddingVertical: 8 },
   empty: { textAlign: 'center', marginTop: 40, fontSize: 15 },
-  pinIcon: { fontSize: 12, marginRight: 4 },
+
   dialogBackdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.35)', padding: 24 },
   dialog: { width: '100%', maxWidth: 380, padding: 18 },
   dialogInput: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: Platform.OS === 'ios' ? 10 : 6, fontSize: 15 },

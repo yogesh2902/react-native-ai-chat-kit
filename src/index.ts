@@ -102,7 +102,11 @@ export { createNetInfoMonitor, createWebNetworkMonitor, isNetworkError } from '.
 export type { ThemeProps } from './components/ChatThemeProvider';
 export { ChatView } from './components/ChatView';
 export type { ChatViewProps } from './components/ChatView';
-export { ChatLauncher } from './components/ChatLauncher';
+export { ChatSidebar } from './components/ChatSidebar';
+export type { ChatSidebarProps, ChatSidebarState } from './components/ChatSidebar';
+export { ChatIcon } from './components/Icon';
+export type { ChatIconName } from './components/Icon';
+export { ChatLauncher, LAUNCHER_SPACE } from './components/ChatLauncher';
 export type { ChatLauncherProps, LauncherButtonProps } from './components/ChatLauncher';
 export { MessageBubble } from './components/MessageBubble';
 export type { MessageBubbleProps } from './components/MessageBubble';

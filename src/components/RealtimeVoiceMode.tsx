@@ -5,6 +5,7 @@ import { addTurns, chatContext } from '../realtime/transcript';
 import type { RealtimeCall, RealtimeState, RealtimeTurn, RealtimeVoice } from '../realtime/types';
 import { fontStyle, useChatTheme } from '../theme';
 import type { ChatMessage } from '../types';
+import { ChatIcon } from './Icon';
 import { lastLines, Orb, voiceStyles as styles } from './VoiceMode';
 
 export type RealtimeVoiceModeProps = {
@@ -121,7 +122,7 @@ export function RealtimeVoiceMode({ visible, onClose, realtime, messages, setMes
               }}
               style={({ pressed }) => [styles.round, { backgroundColor: muted ? colors.text : colors.inputBackground, opacity: pressed ? 0.8 : 1 }]}
             >
-              <Text style={{ fontSize: 22 }}>{muted ? '🔇' : '🎙️'}</Text>
+              <ChatIcon name={muted ? 'micOff' : 'mic'} size={26} color={muted ? colors.background : colors.text} />
             </Pressable>
           ) : null}
           <Pressable accessibilityRole="button" accessibilityLabel={labels.endVoice} onPress={onClose} style={({ pressed }) => [styles.round, { backgroundColor: colors.danger, opacity: pressed ? 0.8 : 1 }]}>
