@@ -1,5 +1,6 @@
 import React from 'react';
 import { Image, Modal, Platform, Pressable, Share, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ChatIcon } from './Icon';
 import { useChatLabels } from '../labels';
 
 export type ImageViewerProps = {
@@ -42,7 +43,7 @@ export function ImageViewer({ image, onClose, shareable = true, topInset = 0 }: 
               }}
               style={styles.button}
             >
-              <Text style={styles.buttonText}>↗</Text>
+              <ChatIcon name="share" size={20} color="#FFFFFF" />
             </Pressable>
           ) : null}
         </View>

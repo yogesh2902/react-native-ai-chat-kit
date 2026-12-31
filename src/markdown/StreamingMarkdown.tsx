@@ -8,6 +8,7 @@ import { Chart, ChartPlaceholder } from '../charts/Chart';
 import { isChartLanguage, parseChart, type ChartSpec } from '../charts/spec';
 import { highlight } from './highlight';
 import { texToUnicode } from './math';
+import { ChatIcon } from '../components/Icon';
 import { parseBlocks, parseInline, type Block, type InlineNode } from './parse';
 
 /** How code blocks look. Pass as `codeBlocks` on ChatView (or StreamingMarkdown). */
@@ -420,7 +421,10 @@ function CodeBlock({ code, lang, ctx, style, streaming }: { code: string; lang: 
                 setTimeout(() => setCopied(false), 1500);
               }}
             >
-              <Text style={[styles.copy, { color: light ? palette.text : '#C9CDD3' }]}>{copied ? labels.copied : `⧉ ${labels.copy}`}</Text>
+              <View style={styles.copyRow}>
+                {copied ? null : <ChatIcon name="copy" size={13} color={light ? palette.text : '#C9CDD3'} />}
+                <Text style={[styles.copy, { color: light ? palette.text : '#C9CDD3' }]}>{copied ? labels.copied : labels.copy}</Text>
+              </View>
             </Pressable>
           ) : null}
         </View>
@@ -542,6 +546,7 @@ const styles = StyleSheet.create({
   dot: { width: 9, height: 9, borderRadius: 5, opacity: 0.9 },
   codeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 7 },
   codeLang: { fontSize: 12 },
+  copyRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   copy: { fontSize: 12, fontWeight: '600' },
   codeScroll: { padding: 12 },
   tableScroll: { flexGrow: 0 },

@@ -608,7 +608,10 @@ History rows too: `<ChatHistory renderItem={({ session, active, onPress, onDelet
 
 - **`palette`**: `'neutral'` (default monochrome), `'violet'`, `'ocean'`, `'sunset'` or `'forest'`, each tuned for light and dark mode. Works on `ChatHistory` too, and your `theme` overrides still win.
 - **Motion**: new messages fade and slide in (history loads in place), follow-up chips and welcome cards stagger in, the send button pops when there's something to send, and tool cards shimmer while working. All of it is skipped when the system's Reduce Motion is on, or with `animations={false}`.
-- **Message actions** are a compact icon toolbar under replies (👍 👎 🔊 ⧉ ↻ and your inline actions). Prefer text buttons? `actionsStyle="labels"`.
+- **Message actions** are a compact icon toolbar under replies (rate, listen, copy, regenerate and your inline actions), drawn the same on every device and tinted to your theme. Prefer text buttons? `actionsStyle="labels"`. Your own actions can use the built-in icons by name (`icon: 'share'`), and `<ChatIcon name="copy" color={…} />` draws one anywhere.
+- **Less clutter**: the time, model and buttons show on the newest messages only. Older ones show them on hover, or in the long-press menu on touch screens. `messageDetails="all"` shows them everywhere.
+- **Wide screens**: the chat stays in a centered column of 760 px. Change it with `contentWidth={900}`, or `contentWidth={false}` for the whole width.
+- **Short chats** start at the top of the screen. `shortChats="bottom"` puts them right above the input.
 - **Composer** floats with a soft shadow and glows in your accent color while typing; code blocks get a window-style header with the language and a Copy button.
 - Build matching pieces with `useChatTheme()`, `fontStyle(theme)` and `withAlpha(color, 0.1)` for tinted backgrounds.
 
@@ -628,7 +631,7 @@ History rows too: `<ChatHistory renderItem={({ session, active, onPress, onDelet
     ],
   }}
   messageActions={[
-    { key: 'share', icon: '↗', label: 'Share', inline: true, onPress: (m) => Share.share({ message: getMessageText(m) }) },
+    { key: 'share', icon: 'share', label: 'Share', inline: true, onPress: (m) => Share.share({ message: getMessageText(m) }) },
     { key: 'report', icon: '⚑', label: 'Report', destructive: true, onPress: (m) => report(m.id) },
   ]}
   allowDelete
@@ -642,7 +645,7 @@ History rows too: `<ChatHistory renderItem={({ session, active, onPress, onDelet
 
 - **Layout presets** set the overall look in one prop. `bubbles` puts both sides in bubbles (the user's in your accent color); `compact` tightens spacing and text. Your own `theme` and `styles` still apply on top.
 - **Welcome screen**: logo, greeting, subtitle and tappable starter cards in a two-column grid (or `cardLayout: 'list'`). Plain `suggestions` chips still work too.
-- **Long-press menu**: long-pressing a message opens a sheet with Copy, Edit, your `messageActions` and, with `allowDelete`, Delete (`chat.deleteMessage(id)`). Actions with `inline: true` also show as buttons under replies. When the menu is on, message text isn't selectable, since Copy is in the menu.
+- **Long-press menu**: long-pressing a message opens a sheet with Copy, Edit, your `messageActions` and, with `allowDelete`, Delete (`chat.deleteMessage(id)`). Actions with `inline: true` also show as buttons under replies. When the menu is on, message text isn't selectable, since Copy is in the menu. On touch screens, older messages always have this menu, because their buttons move into it (see `messageDetails`).
 - **Timestamps**: `showTimestamps` adds the time under each message and date separators ("Today", "Yesterday", "12 Nov"). Customize with `formatTime` and the `today`/`yesterday`/`months` labels, or set `dateSeparators` separately.
 - **Offline**: pass a `network` monitor (`createNetInfoMonitor(NetInfo)` from `@react-native-community/netinfo`, or `createWebNetworkMonitor()` on web) to show an offline banner. A reply that failed for lack of network is retried automatically when the connection returns (`autoRetry={false}` to turn that off).
 - **Right-to-left**: `direction="rtl"` mirrors the whole chat for Arabic, Urdu and Hebrew, including bubbles, the composer and tables. `'auto'` (the default) follows `I18nManager.isRTL`.
@@ -942,6 +945,8 @@ It takes every `ChatView` prop, plus:
 
 For a badge on your own button or tab, use `useUnreadReplies(chat.messages, isOpen)`.
 
+If the button floats over another `ChatView`, above its input, give that one `floatingButtonSpace={LAUNCHER_SPACE}` so its last lines and suggestions stay clear of the button.
+
 ## Chat history (previous conversations)
 
 Swap `useChat` for `useChatSessions` and every conversation is saved automatically. Users can reopen any past chat and keep talking: new replies get that chat's full history as context.
@@ -984,6 +989,23 @@ function Assistant() {
 - Saving happens on every reply, and is throttled while tokens stream, so nothing is lost if the app is killed mid-answer.
 - Switching chats mid-reply stops the reply and saves what arrived so far.
 - **`<ChatHistory />`** groups chats ChatGPT-style (Today, Yesterday, Previous 7 days…), with search and long-press to delete.
+- **Sidebar on wide screens**: `<ChatSidebar>` puts the history beside the chat on tablets and computers, and slides it over the chat on phones:
+
+  ```tsx
+  <ChatSidebar
+    sidebar={({ dismiss }) => (
+      <ChatHistory
+        sessions={chat.sessions}
+        activeSessionId={chat.activeSessionId}
+        onSelect={(id) => { chat.openSession(id); dismiss(); }} // closes it on phones only
+      />
+    )}
+  >
+    {({ toggle }) => <ChatView {...chat} header={<Button title="History" onPress={toggle} />} />}
+  </ChatSidebar>
+  ```
+
+  Set `width` (300), `breakpoint` (820) and `rtl`. Both functions also get `open` and `wide`; on phones the history covers the screen, so add a close button when `wide` is false.
 - Bring your own storage by implementing `ChatStore` (`list`, `load`, `save`, `remove`). To sync chats across devices, use the ready-made store below.
 
 ### Sync across devices
@@ -1064,6 +1086,9 @@ Spread `useChat()` into it, plus:
 | `allowEdit` | Show Edit on the latest user message (default `true` when `editMessage` is spread in) |
 | `palette` | `'neutral'`, `'violet'`, `'ocean'`, `'sunset'` or `'forest'` |
 | `actionsStyle`, `animations` | Icon toolbar or text buttons; turn motion off |
+| `messageDetails` | Times and buttons on the `'latest'` messages (default) or `'all'` |
+| `contentWidth`, `shortChats` | Width of the centered column (760); start short chats at the `'top'` (default) or `'bottom'` |
+| `floatingButtonSpace` | Keep the bottom clear for a floating button |
 | `language`, `labels`, `direction` | Built-in language pack; translate any UI text; `'rtl'` for right-to-left languages |
 | `layout` | `'minimal'`, `'bubbles'` or `'compact'` |
 | `welcome` | Logo, greeting and starter cards for the empty chat |
@@ -1116,7 +1141,7 @@ const myTransport: ChatTransport = async function* ({ messages, signal }) {
 
 ### Building blocks
 
-Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart`, `FormCard`, `UpgradeCard`, `MemoryList`, `RealtimeVoiceMode` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
+Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart`, `FormCard`, `UpgradeCard`, `MemoryList`, `RealtimeVoiceMode`, `ChatSidebar`, `ChatIcon` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
 
 ```tsx
 <StreamingMarkdown streaming={isStreaming}>{text}</StreamingMarkdown>

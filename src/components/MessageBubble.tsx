@@ -1,4 +1,4 @@
-import React, { memo, useMemo, useRef } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
 import { Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useChatLabels } from '../labels';
 import { StreamingMarkdown } from '../markdown/StreamingMarkdown';
@@ -12,6 +12,8 @@ import { SourceList } from './SourceList';
 import type { ChatSource, FilePart } from '../types';
 import { readableOn } from './contrast';
 import { FormCard } from './FormCard';
+import { ChatIcon, isChatIcon, withoutSymbol } from './Icon';
+import { canHover } from './hover';
 import { UpgradeCard } from './UpgradeCard';
 import type { ChatFormAnswers } from '../forms';
 import { ToolCallCard } from './ToolCallCard';
@@ -63,6 +65,11 @@ export type MessageBubbleProps = MessageRenderers & {
   onQuotePress?: (id: string) => void;
   /** Haptics / sounds for swipe, version switch and reasoning toggles. */
   onFeedbackEvent?: ChatFeedbackHandler;
+  /**
+   * Keep the time and buttons out of the way (an older message). With a mouse they appear on hover;
+   * on touch screens they aren't shown, so offer them in `onLongPress`.
+   */
+  quiet?: boolean;
   /** Shown next to the timestamp, e.g. the model that wrote the reply. */
   modelName?: string;
   /** Turn [1], [2]… in replies into tappable links to their sources. Default true. */
@@ -141,6 +148,7 @@ function MessageBubbleImpl({
   onSubmitForm,
   formDrafts,
   onUpgrade,
+  quiet = false,
 }: MessageBubbleProps) {
   const theme = useChatTheme();
   const labels = useChatLabels();
@@ -153,6 +161,14 @@ function MessageBubbleImpl({
   const versionIndex = message.versionIndex ?? versionCount - 1;
   const branchCount = (message.branches?.length ?? 0) + 1;
   const branchIndex = message.branchIndex ?? branchCount - 1;
+  const [near, setNear] = useState(false);
+  const hoverable = quiet && canHover();
+  // Older messages: hidden until the mouse or keyboard focus is on them, but still there for screen readers.
+  const showDetails = !quiet || hoverable || !!speaking;
+  const detailsStyle = quiet && !near && !speaking ? styles.faded : undefined;
+  const hoverProps = hoverable
+    ? ({ onMouseEnter: () => setNear(true), onMouseLeave: () => setNear(false), onFocus: () => setNear(true), onBlur: () => setNear(false) } as object)
+    : undefined;
   const swipe = useSwipeToReply(onReply ? () => onReply(message) : undefined, rtl, onFeedbackEvent);
 
   if (message.role === 'system') return null;
@@ -163,6 +179,10 @@ function MessageBubbleImpl({
     for (let i = message.parts.length - 1; i >= 0; i--) if (message.parts[i]!.type === 'text') return i;
     return -1;
   })();
+  const hasActions = !isUser && !streaming && (onCopyMessage || onSpeak || onFeedback || inlineActions?.length || (isLast && onRetry) || (onSelectVersion && versionCount > 1));
+  const details = [timestamp, !isUser && !streaming ? modelName : undefined].filter(Boolean).join(' · ');
+  // The icon row has room for the time and model; otherwise they get their own line.
+  const inlineDetails = hasActions && actionsStyle === 'icons';
   const avatar = renderAvatar?.(message);
   const upgradable = message.status === 'error' && !!message.limit && !!onUpgrade;
 
@@ -173,7 +193,7 @@ function MessageBubbleImpl({
       {avatar != null ? (
         <View style={[styles.avatar, isUser ? styles.avatarUser : styles.avatarAssistant, custom.avatar]}>{avatar}</View>
       ) : null}
-      <View style={[styles.column, isUser ? styles.columnUser : styles.columnAssistant]}>
+      <View {...hoverProps} style={[styles.column, isUser ? styles.columnUser : styles.columnAssistant]}>
         <Pressable
           onLongPress={onLongPress ? () => onLongPress(message) : undefined}
           delayLongPress={350}
@@ -377,10 +397,8 @@ function MessageBubbleImpl({
           </Text>
         ) : null}
 
-        {timestamp || (!isUser && modelName && !streaming) ? (
-          <Text style={[styles.timestamp, { color: theme.colors.textMuted }, fontStyle(theme)]}>
-            {[timestamp, !isUser && !streaming ? modelName : undefined].filter(Boolean).join(' · ')}
-          </Text>
+        {showDetails && details && !inlineDetails ? (
+          <Text style={[styles.timestamp, { color: theme.colors.textMuted }, fontStyle(theme), detailsStyle]}>{details}</Text>
         ) : null}
 
         {isUser && ((onEdit && message.status !== 'streaming') || (onSelectBranch && branchCount > 1)) ? (
@@ -399,13 +417,13 @@ function MessageBubbleImpl({
               />
             ) : null}
             {onEdit && message.status !== 'streaming' ? (
-              <ActionButton label={`✎ ${labels.edit}`} accessibilityLabel={labels.edit} onPress={() => onEdit(message)} />
+              <ActionButton icon="edit" label={labels.edit} onPress={() => onEdit(message)} />
             ) : null}
           </View>
         ) : null}
 
-        {!isUser && !streaming && (onCopyMessage || onSpeak || onFeedback || inlineActions?.length || (isLast && onRetry) || (onSelectVersion && versionCount > 1)) ? (
-          <View style={[styles.actions, actionsStyle === 'icons' && styles.iconActions]}>
+        {showDetails && hasActions ? (
+          <View style={[styles.actions, actionsStyle === 'icons' && styles.iconActions, detailsStyle]}>
             {onSelectVersion && versionCount > 1 ? (
               <Switcher
                 index={versionIndex}
@@ -423,19 +441,15 @@ function MessageBubbleImpl({
               <>
                 <Action
                   kind={actionsStyle}
-                  icon="👍"
-                  emoji
-                  label="👍"
-                  accessibilityLabel={labels.helpful}
+                  icon="thumbUp"
+                  label={labels.helpful}
                   selected={message.rating === 'up'}
                   onPress={() => onFeedback(message, message.rating === 'up' ? null : 'up')}
                 />
                 <Action
                   kind={actionsStyle}
-                  icon="👎"
-                  emoji
-                  label="👎"
-                  accessibilityLabel={labels.notHelpful}
+                  icon="thumbDown"
+                  label={labels.notHelpful}
                   selected={message.rating === 'down'}
                   onPress={() => onFeedback(message, message.rating === 'down' ? null : 'down')}
                 />
@@ -444,35 +458,33 @@ function MessageBubbleImpl({
             {onSpeak && getMessageText(message) ? (
               <Action
                 kind={actionsStyle}
-                icon={speaking ? '■' : '🔊'}
-                emoji={!speaking}
+                icon={speaking ? 'stop' : 'listen'}
                 selected={speaking}
-                label={speaking ? labels.stopSpeaking : labels.listen}
-                accessibilityLabel={speaking ? labels.stopSpeaking.replace(/^\W+\s*/, '') : labels.listen.replace(/^\W+\s*/, '')}
+                label={withoutSymbol(speaking ? labels.stopSpeaking : labels.listen)}
                 onPress={() => onSpeak(message)}
               />
             ) : null}
             {onCopyMessage && getMessageText(message) ? (
-              <Action kind={actionsStyle} icon="⧉" label={labels.copy} onPress={() => onCopyMessage(replaceCharts(getMessageText(message)))} />
+              <Action kind={actionsStyle} icon="copy" label={labels.copy} onPress={() => onCopyMessage(replaceCharts(getMessageText(message)))} />
             ) : null}
             {inlineActions?.map((action) => (
               <Action
                 key={action.key}
                 kind={action.icon ? actionsStyle : 'labels'}
                 icon={action.icon}
-                label={action.icon && actionsStyle === 'labels' ? `${action.icon} ${action.label}` : action.label}
-                accessibilityLabel={action.label}
+                label={action.label}
                 onPress={() => action.onPress(message)}
               />
             ))}
             {isLast && onRetry ? (
               <Action
                 kind={actionsStyle}
-                icon="↻"
+                icon="refresh"
                 label={message.status === 'error' ? labels.retry : labels.regenerate}
                 onPress={onRetry}
               />
             ) : null}
+            {inlineDetails && details ? <Text style={[styles.inlineDetails, { color: theme.colors.textMuted }, fontStyle(theme)]}>{details}</Text> : null}
           </View>
         ) : null}
 
@@ -604,7 +616,7 @@ function useSwipeToReply(onReply: (() => void) | undefined, rtl: boolean, feedba
         importantForAccessibility="no-hide-descendants"
         style={[styles.replyIcon, rtl ? styles.replyIconRtl : styles.replyIconLtr, { opacity, transform: [{ scale }], backgroundColor: theme.colors.inputBackground }]}
       >
-        <Text style={{ color: theme.colors.textMuted, fontSize: 16, fontWeight: '700' }}>{'↩\uFE0E'}</Text>
+        <ChatIcon name="reply" size={18} color={theme.colors.textMuted} />
       </Animated.View>
     ),
   };
@@ -669,21 +681,21 @@ function Switcher({
 }
 
 function ActionButton({
+  icon,
   label,
   onPress,
-  accessibilityLabel,
   selected,
 }: {
+  icon?: string;
   label: string;
   onPress: () => void;
-  accessibilityLabel?: string;
   selected?: boolean;
 }) {
   const theme = useChatTheme();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityLabel={label}
       accessibilityState={selected === undefined ? undefined : { selected }}
       hitSlop={8}
       onPress={onPress}
@@ -696,7 +708,10 @@ function ActionButton({
         },
       ]}
     >
-      <Text style={[{ color: selected ? theme.colors.text : theme.colors.textMuted, fontSize: 12 }, fontStyle(theme, 'bold')]}>{label}</Text>
+      {isChatIcon(icon) ? <ChatIcon name={icon} size={14} color={selected ? theme.colors.accent : theme.colors.textMuted} /> : null}
+      <Text style={[{ color: selected ? theme.colors.text : theme.colors.textMuted, fontSize: 12 }, fontStyle(theme, 'bold')]}>
+        {icon && !isChatIcon(icon) ? `${icon} ${label}` : label}
+      </Text>
     </Pressable>
   );
 }
@@ -705,28 +720,25 @@ function ActionButton({
 function Action({
   kind,
   icon,
-  emoji,
   label,
-  accessibilityLabel,
   selected,
   onPress,
 }: {
   kind: 'icons' | 'labels';
+  /** A built-in icon's name, or an emoji / short text. */
   icon?: string;
-  emoji?: boolean;
   label: string;
-  accessibilityLabel?: string;
   selected?: boolean;
   onPress: () => void;
 }) {
   const theme = useChatTheme();
   if (kind === 'labels' || !icon) {
-    return <ActionButton label={label} accessibilityLabel={accessibilityLabel} selected={selected} onPress={onPress} />;
+    return <ActionButton icon={icon} label={label} selected={selected} onPress={onPress} />;
   }
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityLabel={label}
       accessibilityState={selected === undefined ? undefined : { selected }}
       hitSlop={6}
       onPress={onPress}
@@ -741,11 +753,11 @@ function Action({
         },
       ]}
     >
-      {/* Emoji can't be tinted, so unselected ones are dimmed. The opacity sits on a
-          View because iOS ignores it on emoji text. */}
-      <View style={{ opacity: emoji && !selected ? 0.45 : 1 }}>
-        <Text maxFontSizeMultiplier={1.4} style={[styles.iconGlyph, !emoji && { color: selected ? theme.colors.accent : theme.colors.textMuted }]}>{icon}</Text>
-      </View>
+      {isChatIcon(icon) ? (
+        <ChatIcon name={icon} size={17} color={selected ? theme.colors.accent : theme.colors.textMuted} />
+      ) : (
+        <Text maxFontSizeMultiplier={1.4} style={[styles.iconGlyph, { color: selected ? theme.colors.accent : theme.colors.textMuted }]}>{icon}</Text>
+      )}
     </Pressable>
   );
 }
@@ -792,12 +804,14 @@ const styles = StyleSheet.create({
   fileText: { flexShrink: 1 },
   errorRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
   actions: { flexDirection: 'row', gap: 8, marginTop: 8 },
-  action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  faded: { opacity: 0 },
+  action: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
   suggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
   quickReplies: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
   quickReply: { borderWidth: 1.5, paddingHorizontal: 14, paddingVertical: 10 },
   suggestion: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 13, paddingVertical: 7 },
-  iconActions: { gap: 2, marginTop: 4, marginLeft: -6 },
+  iconActions: { gap: 2, marginTop: 4, marginHorizontal: -6, alignItems: 'center', flexWrap: 'wrap' },
+  inlineDetails: { fontSize: 11, marginHorizontal: 6 },
   iconButton: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   versions: { flexDirection: 'row', alignItems: 'center', marginRight: 4 },
   userActions: { alignItems: 'center' },

@@ -18,6 +18,8 @@ import { WebView } from 'react-native-webview';
 import {
   ChatHistory,
   ChatLauncher,
+  ChatSidebar,
+  LAUNCHER_SPACE,
   ChatView,
   createExpoDeviceTools,
   defineAppTool,
@@ -222,7 +224,7 @@ async function shareText(message: string) {
 
 // Extra message actions: Share shows under replies; Delete is in the long-press menu.
 const messageActions: MessageAction[] = [
-  { key: 'share', icon: '↗', label: 'Share', inline: true, onPress: (m) => void shareText(getMessageText(m)) },
+  { key: 'share', icon: 'share', label: 'Share', inline: true, onPress: (m) => void shareText(getMessageText(m)) },
 ];
 
 // Model picker (above the input). The mock transport "thinks" first for models whose id mentions thinking.
@@ -358,7 +360,6 @@ function Demo() {
   const [scheme, setScheme] = useState<'light' | 'dark'>(system === 'dark' ? 'dark' : 'light');
   const colors = (scheme === 'dark' ? darkTheme : lightTheme).colors;
   const accent = (p: ChatPalette) => applyPalette(scheme === 'dark' ? darkTheme : lightTheme, p, scheme).colors.accent;
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [memoriesOpen, setMemoriesOpen] = useState(false);
   // /realtime switches the voice button to a conversation you can interrupt.
   const [realtime, setRealtime] = useState(false);
@@ -446,103 +447,147 @@ function Demo() {
   return (
     <View style={[styles.root, { backgroundColor: colors.background, paddingTop: insets.top }]}>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      <ChatView
-        {...chat}
-        colorScheme={scheme}
-        language={language}
-        placeholder={language === 'en' ? 'Ask anything…' : undefined}
-        layout={branded ? 'minimal' : look}
-        palette={palette}
-        welcome={welcome}
-        showTimestamps
-        typingIndicator="text"
-        streamingCursor
-        messageActions={messageActions}
-        toolRenderers={toolRenderers}
-        quota={demoQuota ?? chat.quota}
-        onUpgrade={() => {
-          // Open your paywall here.
-          setDemoQuota(undefined);
-          chat.retry();
-        }}
-        allowDelete
-        allowReply
-        editAnyMessage
-        math
-        commands={commands}
-        voiceMode
-        realtimeVoice={realtime ? realtimeVoice : undefined}
-        documentViewer={documentViewer}
-        models={MODELS}
-        codeBlocks={{ lineNumbers: true, theme: 'auto' }}
-        haptics={haptics}
-        sounds={sounds}
-        network={network}
-        // With a real server, 👍/👎 (and the reason) go to its onFeedback; in the demo they're logged.
-        onFeedback={feedbackSender}
-        feedbackReasons
-        autoSpeak={autoSpeak}
-        suggestions={['What can you render?', 'Turn on dark mode', 'Book a table for dinner', 'What is your refund policy?', "Remember that I'm vegetarian"]}
-        onCopyCode={(code) => Clipboard.setStringAsync(code)}
-        onCopyMessage={(text) => Clipboard.setStringAsync(text)}
-        bottomInset={insets.bottom}
-        attachments={attachments}
-        voice={voice}
-        speech={speech}
-        {...(branded && {
-          theme: scheme === 'light' ? brandTheme : { colors: { accent: BRAND, userBubble: BRAND, link: '#A78BFA' }, radius: 8 },
-          styles: brandStyles,
-          renderAvatar: (m) => (m.role === 'assistant' ? <Avatar label="AI" color={BRAND} /> : null),
-          renderToolCall: (part) => (part.name === 'search_flights' ? <FlightCard part={part} /> : undefined),
-          renderSendButton: ({ onPress, disabled }) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send message"
-              onPress={onPress}
-              disabled={disabled}
-              style={[styles.brandSend, { opacity: disabled ? 0.4 : 1 }]}
-            >
-              <Text style={styles.brandSendText}>Send</Text>
-            </Pressable>
-          ),
-        })}
-        header={
-          <View style={[styles.header, { borderBottomColor: colors.border }]}>
-            <HeaderButton label="☰" color={colors.text} accessibilityLabel="Chat history" onPress={() => setHistoryOpen(true)} />
-            <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
-              {activeTitle}
-            </Text>
-            <View style={styles.headerActions}>
-              <HeaderButton
-                label={LANGUAGE_BUTTON[language]}
-                color={colors.text}
-                accessibilityLabel="Switch language"
-                onPress={() => setLanguage(LANGUAGES[(LANGUAGES.indexOf(language) + 1) % LANGUAGES.length]!)}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Switch palette"
-                hitSlop={10}
-                onPress={() => setPalette(PALETTE_NAMES[(PALETTE_NAMES.indexOf(palette) + 1) % PALETTE_NAMES.length]!)}
-                style={[styles.paletteDot, { backgroundColor: accent(palette) }]}
-              />
-              <HeaderButton
-                label="🎨"
-                color={colors.text}
-                accessibilityLabel="Switch look"
-                onPress={() => setLook(LOOKS[(LOOKS.indexOf(look) + 1) % LOOKS.length]!)}
-              />
-              <HeaderButton
-                label={scheme === 'dark' ? '☀︎' : '☾'}
-                color={colors.text}
-                accessibilityLabel="Toggle dark mode"
-                onPress={() => setScheme(scheme === 'dark' ? 'light' : 'dark')}
-              />
-              <HeaderButton label="＋" color={colors.text} accessibilityLabel="New chat" onPress={chat.newSession} />
-            </View>
-          </View>
-        }
-      />
+      {/* History sits beside the chat on wide screens and slides over it on phones. */}
+      <ChatSidebar
+        rtl={language === 'ar'}
+        borderColor={colors.border}
+        sidebar={({ wide, dismiss }) => (
+          <ChatHistory
+            colorScheme={scheme}
+            language={language}
+            palette={palette}
+            sessions={chat.sessions}
+            activeSessionId={chat.activeSessionId}
+            isLoading={chat.isLoadingSessions}
+            onSelect={(id) => {
+              dismiss();
+              void chat.openSession(id);
+            }}
+            onDelete={(id) => void chat.deleteSession(id)}
+            onPin={(id, pinned) => void chat.pinSession(id, pinned)}
+            onRename={(id, title) => void chat.renameSession(id, title)}
+            onExport={async (id) => {
+              await shareText(await chat.exportSession(id));
+            }}
+            searchMessages={chat.searchSessions}
+            onClearAll={() => void chat.clearSessions()}
+            onNewChat={() => {
+              chat.newSession();
+              dismiss();
+            }}
+            header={
+              wide ? null : (
+                <View style={[styles.historyTop, { paddingTop: 6 }]}>
+                  <HeaderButton label="✕" color={colors.text} accessibilityLabel="Close history" onPress={dismiss} />
+                </View>
+              )
+            }
+            style={{ paddingBottom: insets.bottom }}
+          />
+        )}
+      >
+        {({ toggle }) => (
+          <ChatView
+            {...chat}
+            colorScheme={scheme}
+            language={language}
+            placeholder={language === 'en' ? 'Ask anything…' : undefined}
+            layout={branded ? 'minimal' : look}
+            palette={palette}
+            welcome={welcome}
+            showTimestamps
+            typingIndicator="text"
+            streamingCursor
+            messageActions={messageActions}
+            toolRenderers={toolRenderers}
+            quota={demoQuota ?? chat.quota}
+            onUpgrade={() => {
+              // Open your paywall here.
+              setDemoQuota(undefined);
+              chat.retry();
+            }}
+            allowDelete
+            allowReply
+            editAnyMessage
+            math
+            commands={commands}
+            voiceMode
+            realtimeVoice={realtime ? realtimeVoice : undefined}
+            documentViewer={documentViewer}
+            models={MODELS}
+            codeBlocks={{ lineNumbers: true, theme: 'auto' }}
+            haptics={haptics}
+            sounds={sounds}
+            network={network}
+            // With a real server, 👍/👎 (and the reason) go to its onFeedback; in the demo they're logged.
+            onFeedback={feedbackSender}
+            feedbackReasons
+            autoSpeak={autoSpeak}
+            suggestions={['What can you render?', 'Turn on dark mode', 'Book a table for dinner', 'What is your refund policy?', "Remember that I'm vegetarian"]}
+            onCopyCode={(code) => Clipboard.setStringAsync(code)}
+            onCopyMessage={(text) => Clipboard.setStringAsync(text)}
+            bottomInset={insets.bottom}
+            // The support button floats over the chat; nothing should hide behind it.
+            floatingButtonSpace={showSupport ? LAUNCHER_SPACE : 0}
+            attachments={attachments}
+            voice={voice}
+            speech={speech}
+            {...(branded && {
+              theme: scheme === 'light' ? brandTheme : { colors: { accent: BRAND, userBubble: BRAND, link: '#A78BFA' }, radius: 8 },
+              styles: brandStyles,
+              renderAvatar: (m) => (m.role === 'assistant' ? <Avatar label="AI" color={BRAND} /> : null),
+              renderToolCall: (part) => (part.name === 'search_flights' ? <FlightCard part={part} /> : undefined),
+              renderSendButton: ({ onPress, disabled }) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
+                  onPress={onPress}
+                  disabled={disabled}
+                  style={[styles.brandSend, { opacity: disabled ? 0.4 : 1 }]}
+                >
+                  <Text style={styles.brandSendText}>Send</Text>
+                </Pressable>
+              ),
+            })}
+            header={
+              <View style={[styles.header, { borderBottomColor: colors.border }]}>
+                <HeaderButton label="☰" color={colors.text} accessibilityLabel="Chat history" onPress={toggle} />
+                <Text numberOfLines={1} style={[styles.title, { color: colors.text }]}>
+                  {activeTitle}
+                </Text>
+                <View style={styles.headerActions}>
+                  <HeaderButton
+                    label={LANGUAGE_BUTTON[language]}
+                    color={colors.text}
+                    accessibilityLabel="Switch language"
+                    onPress={() => setLanguage(LANGUAGES[(LANGUAGES.indexOf(language) + 1) % LANGUAGES.length]!)}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Switch palette"
+                    hitSlop={10}
+                    onPress={() => setPalette(PALETTE_NAMES[(PALETTE_NAMES.indexOf(palette) + 1) % PALETTE_NAMES.length]!)}
+                    style={[styles.paletteDot, { backgroundColor: accent(palette) }]}
+                  />
+                  <HeaderButton
+                    label="🎨"
+                    color={colors.text}
+                    accessibilityLabel="Switch look"
+                    onPress={() => setLook(LOOKS[(LOOKS.indexOf(look) + 1) % LOOKS.length]!)}
+                  />
+                  <HeaderButton
+                    label={scheme === 'dark' ? '☀︎' : '☾'}
+                    color={colors.text}
+                    accessibilityLabel="Toggle dark mode"
+                    onPress={() => setScheme(scheme === 'dark' ? 'light' : 'dark')}
+                  />
+                  <HeaderButton label="＋" color={colors.text} accessibilityLabel="New chat" onPress={chat.newSession} />
+                </View>
+              </View>
+            }
+          />
+        )}
+      </ChatSidebar>
 
       {showSupport ? (
         <ChatLauncher
@@ -560,39 +605,6 @@ function Demo() {
           suggestions={['Plan a trip to Goa', 'Show a chart of visitors']}
         />
       ) : null}
-
-      <SlideOver visible={historyOpen} onClose={() => setHistoryOpen(false)}>
-        <ChatHistory
-          colorScheme={scheme}
-          language={language}
-          palette={palette}
-          sessions={chat.sessions}
-          activeSessionId={chat.activeSessionId}
-          isLoading={chat.isLoadingSessions}
-          onSelect={(id) => {
-            setHistoryOpen(false);
-            void chat.openSession(id);
-          }}
-          onDelete={(id) => void chat.deleteSession(id)}
-          onPin={(id, pinned) => void chat.pinSession(id, pinned)}
-          onRename={(id, title) => void chat.renameSession(id, title)}
-          onExport={async (id) => {
-            await shareText(await chat.exportSession(id));
-          }}
-          searchMessages={chat.searchSessions}
-          onClearAll={() => void chat.clearSessions()}
-          onNewChat={() => {
-            chat.newSession();
-            setHistoryOpen(false);
-          }}
-          header={
-            <View style={[styles.historyTop, { paddingTop: insets.top + 6 }]}>
-              <HeaderButton label="✕" color={colors.text} accessibilityLabel="Close history" onPress={() => setHistoryOpen(false)} />
-            </View>
-          }
-          style={{ paddingBottom: insets.bottom }}
-        />
-      </SlideOver>
 
       <SlideOver visible={memoriesOpen} onClose={() => setMemoriesOpen(false)}>
         <MemoryList

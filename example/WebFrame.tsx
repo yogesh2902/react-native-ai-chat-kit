@@ -9,7 +9,7 @@ const AUTHOR_LINK = { href: 'https://yogeshbuilds.vercel.app', hrefAttrs: { targ
 // Set by the demo workflow while the version on main isn't on npm yet, e.g. "0.6.0".
 const PREVIEW_VERSION = process.env.EXPO_PUBLIC_PREVIEW_VERSION;
 
-/** Web demo only: a slim bar that says what this is, and a readable width on large screens. */
+/** Web demo only: a slim bar that says what this is. */
 export function WebFrame({ children }: { children: React.ReactNode }) {
   return (
     <View style={styles.page}>
@@ -40,5 +40,5 @@ const styles = StyleSheet.create({
   links: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   link: { color: '#B9A3FF', fontSize: 13, fontWeight: '600' },
   // overflow: hidden keeps the history panel inside the frame while it slides in.
-  app: { flex: 1, width: '100%', maxWidth: 900, alignSelf: 'center', overflow: 'hidden' },
+  app: { flex: 1, overflow: 'hidden' },
 });

@@ -2,7 +2,19 @@
 
 ## 0.7.0
 
-Upgrading needs no code changes. Every new feature is off until you use it.
+Upgrading needs no code changes, and every new feature is off until you use it. The chat does look different right away:
+
+- **Matching icons**: buttons and menus use one set of drawn icons instead of a mix of emoji and symbols. No new packages. Use them in `messageActions` by name (`icon: 'share'`) or with `<ChatIcon />`.
+- **Centered column**: on wide screens the chat is at most 760 px wide. `contentWidth={false}` restores the full width.
+- **Short chats start at the top**. `shortChats="bottom"` restores the old place.
+- **Less clutter**: times and buttons show on the newest messages; older ones show them on hover, or in the long-press menu on touch screens. `messageDetails="all"` restores them.
+
+New in this version:
+
+- **History sidebar**: `<ChatSidebar>` shows `ChatHistory` beside the chat on wide screens and slides it over on phones.
+- **Cleaner previews**: the chat history shows formulas as text ("ax² + bx") and links by their name, and keeps hyphens.
+- **Room for a floating button**: `floatingButtonSpace={LAUNCHER_SPACE}` keeps the end of a chat clear of a `ChatLauncher` over it.
+- **Fix**: screen readers got an empty name for Listen and New chat in Hindi, Arabic, Chinese and Japanese.
 
 - **Backup models**: `fallbacks: [{ model }, { provider, apiKey, model }]` on the server (or `AI_FALLBACKS`) tries the next model when the main one can't be reached, is overloaded or is rate limited (HTTP 408, 429 and 5xx). It happens before the reply starts, works with tools and approvals across OpenAI, Claude and Gemini, and `onUsage` reports the model that answered.
 - **AI chat titles**: `useChatSessions({ generateTitle: createTitleGenerator({ url }) })` names each new chat after its first reply ("Weekend in Goa") instead of using the start of the first message. Turn it on at the server with `titles: true`, `titles: { model }` for a cheaper model, or `AI_TITLES`. Names the user gave are never replaced. `onUsage` marks these tokens with `purpose: 'title'`.

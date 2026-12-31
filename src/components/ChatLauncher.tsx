@@ -46,6 +46,8 @@ export type ChatLauncherProps = ChatViewProps & {
 };
 
 const useNativeDriver = Platform.OS !== 'web';
+/** Pass as `floatingButtonSpace` to a ChatView that this button floats over, just above its input, so nothing hides behind it. */
+export const LAUNCHER_SPACE = 84;
 /** From this width on, the chat is a card in the corner instead of a sheet over the screen. */
 const WIDE = 700;
 

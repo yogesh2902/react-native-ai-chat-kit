@@ -117,8 +117,8 @@ export type ChatLayout =
 export type MessageAction = {
   key: string;
   label: string;
-  /** Emoji or short text shown before the label. */
-  icon?: string;
+  /** A built-in icon ('share', 'edit', 'pin'…, see ChatIconName), or an emoji / short text. */
+  icon?: import('./Icon').ChatIconName | (string & {});
   onPress: (message: import('../types').ChatMessage) => void;
   /** Also show it as a button under assistant replies. */
   inline?: boolean;

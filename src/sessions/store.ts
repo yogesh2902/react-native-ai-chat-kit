@@ -1,3 +1,4 @@
+import { texToUnicode } from '../markdown/math';
 import { replaceCharts } from '../charts/spec';
 import { getMessageText, type ChatMessage } from '../types';
 
@@ -67,10 +68,22 @@ export function deriveTitle(messages: ChatMessage[], maxLength = 48): string {
   return 'New chat';
 }
 
+// $…$ only when it looks like math: "$5 and $10" is money.
+const MATH = /\$\$([\s\S]+?)(?:\$\$|\$(?=…$))|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?!\s)([^$\n]*[^$\s])\$(?!\d)/g;
+
+/** Formulas as plain text ("ax² + bx = 0"), for one-line previews. A formula cut off at the end counts too. */
+export function readableMath(text: string): string {
+  return text
+    .replace(MATH, (_all, a?: string, b?: string, c?: string, d?: string) => texToUnicode(a ?? b ?? c ?? d ?? ''))
+    .replace(/\${1,2}(?=[^$]*[\\^])([^$]+)…$/, (_all, cut: string) => `${texToUnicode(cut)}…`);
+}
+
 export function derivePreview(messages: ChatMessage[], maxLength = 90): string {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const text = replaceCharts(getMessageText(messages[i]!), (spec) => `📊 ${spec.title ?? ''}`)
-      .replace(/[`*_#>|~-]+/g, ' ')
+    const text = readableMath(replaceCharts(getMessageText(messages[i]!), (spec) => `📊 ${spec.title ?? ''}`))
+      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1') // links by their text
+      .replace(/[`*_#>|~]+/g, ' ')
+      .replace(/(^|\s):?-+:?(?=\s|$)/g, ' ') // bullets and lines, not "well-known"
       .replace(/\s+/g, ' ')
       .trim();
     if (text) return text.length > maxLength ? `${text.slice(0, maxLength - 1).trimEnd()}…` : text;
