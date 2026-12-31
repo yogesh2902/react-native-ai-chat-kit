@@ -47,6 +47,7 @@ import {
   applyPalette,
   type ChatLanguage,
   type ChatMessage,
+  type ChatQuota,
   CHAT_LANGUAGES,
   type ChatCommand,
   type ChatModelOption,
@@ -273,6 +274,11 @@ function WeatherCard({ result, state, defaultCard, send }: ToolRendererProps<{ c
 
 const toolRenderers: ToolRenderers = { get_weather: (props) => <WeatherCard {...props} /> };
 
+const planLimitChat = (): ChatMessage[] => [
+  { id: 'limit-1', role: 'user', parts: [{ type: 'text', text: 'Plan a trip to Goa' }], status: 'done', createdAt: Date.now() },
+  { id: 'limit-2', role: 'assistant', parts: [], status: 'error', limit: 'messages', error: 'Your messages are back in 3 hours.', createdAt: Date.now() },
+];
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -328,6 +334,8 @@ function Demo() {
     }),
     [],
   );
+  // /limit fakes an empty free plan; with a real server, `quota` comes from useChat.
+  const [demoQuota, setDemoQuota] = useState<ChatQuota | undefined>();
   // /support shows the floating chat button, with its own separate conversation.
   const [showSupport, setShowSupport] = useState(false);
   const support = useChat({ transport });
@@ -340,6 +348,16 @@ function Demo() {
       { name: 'new', icon: '🆕', description: 'Start a new chat', onRun: () => chat.newSession() },
       // Paging demo: a 120-message chat. Older messages load as you scroll up.
       { name: 'long', icon: '📜', description: 'Fill this chat with 120 messages', onRun: () => chat.setMessages(longChat(120)) },
+      // What users of a free plan see when they run out (the server's `rateLimit.plans`).
+      {
+        name: 'limit',
+        icon: '💎',
+        description: 'Show the upgrade card of a paid plan',
+        onRun: () => {
+          setDemoQuota({ plan: 'free', limit: 20, remaining: 0, resetAt: Date.now() + 3 * 60 * 60 * 1000 });
+          chat.setMessages(planLimitChat());
+        },
+      },
       { name: 'support', icon: '💬', description: 'Show the floating chat button (on/off)', onRun: () => setShowSupport((on) => !on) },
       { name: 'speak', icon: '🔊', description: 'Read replies aloud as they stream (on/off)', onRun: () => setAutoSpeak((on) => !on) },
     ],
@@ -363,6 +381,12 @@ function Demo() {
         streamingCursor
         messageActions={messageActions}
         toolRenderers={toolRenderers}
+        quota={demoQuota ?? chat.quota}
+        onUpgrade={() => {
+          // Open your paywall here.
+          setDemoQuota(undefined);
+          chat.retry();
+        }}
         allowDelete
         allowReply
         editAnyMessage
@@ -379,7 +403,7 @@ function Demo() {
         onFeedback={feedbackSender}
         feedbackReasons
         autoSpeak={autoSpeak}
-        suggestions={['What can you render?', 'Turn on dark mode', 'Search the latest React Native news', 'Draw a sunset over a Goa beach']}
+        suggestions={['What can you render?', 'Turn on dark mode', 'Book a table for dinner', 'Draw a sunset over a Goa beach']}
         onCopyCode={(code) => Clipboard.setStringAsync(code)}
         onCopyMessage={(text) => Clipboard.setStringAsync(text)}
         bottomInset={insets.bottom}

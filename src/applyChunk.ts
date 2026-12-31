@@ -1,3 +1,4 @@
+import { parseForm } from './forms';
 import type { ChatChunk, ChatMessage, ChatSource, MessagePart } from './types';
 
 /** Stamp how long the trailing reasoning block took, once the model moves on to its answer. */
@@ -153,6 +154,10 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
         .filter((r) => r && !seen.has(r) && (seen.add(r), true))
         .slice(0, 6);
       return replies.length ? { ...message, quickReplies: replies } : message;
+    }
+    case 'form': {
+      const form = parseForm(chunk.form);
+      return form ? { ...message, form } : message;
     }
     case 'usage':
       return { ...message, usage: chunk.usage };

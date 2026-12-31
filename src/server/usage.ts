@@ -2,7 +2,7 @@
  * Token usage and per-user rate limits for the server handler.
  */
 import type { ProviderName } from '../providers';
-import type { ChatUsage } from '../types';
+import type { ChatQuota, ChatUsage } from '../types';
 
 type Json = Record<string, any>;
 
@@ -84,11 +84,29 @@ export type RateLimitStore = {
   hit(key: string, windowMs: number): { count: number; resetAt: number } | Promise<{ count: number; resetAt: number }>;
 };
 
-export type RateLimitOptions = {
-  /** Replies allowed per key per window. */
+/** What one plan allows. */
+export type PlanLimits = {
+  /** Replies per window. `Infinity`: no limit. */
   max: number;
+  /** Window length. Default: `windowMs` of the rate limit, else one hour. */
+  windowMs?: number;
+  /** Models from the picker this plan may use. Default: all of the server's `models`. The main `model` always works. */
+  models?: string[];
+  /** What the user sees when they hit the limit. */
+  message?: string | ((retryAfterSeconds: number) => string);
+};
+
+export type RateLimitOptions = {
+  /** Replies allowed per key per window. Not needed with `plans`. */
+  max?: number;
   /** Window length. Default one hour. */
   windowMs?: number;
+  /** Different limits per plan, by name: `{ free: { max: 20 }, pro: { max: Infinity } }`. Needs `plan`. */
+  plans?: Record<string, PlanLimits>;
+  /** The user's plan, looked up on your server (your database, RevenueCat, Stripe…). Never trust one the app sends. */
+  plan?: (request: Request) => string | Promise<string>;
+  /** Tell the app how many replies are left (`quota` in useChat). Default: true with `plans`, else false. */
+  sendQuota?: boolean;
   /**
    * Who a request belongs to, e.g. your user id from the session. Default: the Authorization
    * header, else the client IP (x-forwarded-for / cf-connecting-ip / x-real-ip).
@@ -96,7 +114,7 @@ export type RateLimitOptions = {
   key?: (request: Request) => string | Promise<string>;
   /** Default: in memory, per server instance. */
   store?: RateLimitStore;
-  /** What the user sees when they hit the limit. Default: "You've reached the message limit. Try again in N minutes." */
+  /** What the user sees when they hit the limit. Default: "You've reached the message limit. Try again in 3 hours." */
   message?: string | ((retryAfterSeconds: number) => string);
 };
 
@@ -129,23 +147,50 @@ export function defaultRateLimitKey(request: Request): string {
 // One shared in-memory store, so options rebuilt per request (createChatHandlerFromEnv) still count together.
 const sharedStore = createMemoryRateLimitStore();
 
+/** The limits that apply to this request. Throws if the setup is wrong, rather than letting everyone through. */
+export async function limitsFor(options: RateLimitOptions, request: Request): Promise<PlanLimits & { plan?: string }> {
+  if (options.plans) {
+    const plan = await options.plan?.(request);
+    if (typeof plan !== 'string' || !Object.prototype.hasOwnProperty.call(options.plans, plan)) {
+      throw new Error(`rateLimit.plan returned ${JSON.stringify(plan)}, which is not one of rateLimit.plans (${Object.keys(options.plans).join(', ')}).`);
+    }
+    return { windowMs: options.windowMs, message: options.message, ...options.plans[plan]!, plan };
+  }
+  if (typeof options.max !== 'number') throw new Error('rateLimit needs `max`, or `plans` with `plan`.');
+  return { max: options.max, windowMs: options.windowMs, message: options.message };
+}
+
+function waitText(seconds: number): string {
+  const say = (n: number, unit: string) => (n === 1 ? `1 ${unit}` : `${n} ${unit}s`);
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  if (minutes < 120) return say(minutes, 'minute');
+  const hours = Math.ceil(minutes / 60);
+  return hours < 48 ? say(hours, 'hour') : say(Math.ceil(hours / 24), 'day');
+}
+
 /**
- * Undefined when allowed; otherwise the message and seconds until the window resets.
+ * Count this request. `blocked` when it's over the limit, with the message and the seconds until the window resets.
  * `apart`: for requests that don't use up a reply (continuing a paused one, naming a chat). They have
  * their own count, with room for `perReply` of them per reply, so they can't be sent without end.
  */
-export async function checkRateLimit(options: RateLimitOptions, request: Request, apart?: { name: string; perReply: number }): Promise<{ message: string; retryAfter: number } | undefined> {
+export async function checkRateLimit(
+  options: RateLimitOptions,
+  request: Request,
+  apart?: { name: string; perReply: number },
+  limits?: PlanLimits & { plan?: string },
+): Promise<{ quota?: ChatQuota; blocked?: { message: string; retryAfter: number } }> {
+  const { plan, max: perWindow, windowMs = 60 * 60 * 1000, message: custom } = limits ?? (await limitsFor(options, request));
+  const tell = !apart && (options.sendQuota ?? !!options.plans);
+  const named = plan ? { plan } : {};
+  if (perWindow === Infinity) return tell ? { quota: { ...named, limit: null, remaining: null } } : {};
+
   const store = options.store ?? sharedStore;
-  const windowMs = options.windowMs ?? 60 * 60 * 1000;
   const key = options.key ? await options.key(request) : defaultRateLimitKey(request);
-  const max = apart ? options.max * apart.perReply : options.max;
-  const { count, resetAt } = await store.hit(`${options.max}/${windowMs}:${key}${apart ? `:${apart.name}` : ''}`, windowMs);
-  if (count <= max) return undefined;
+  const max = apart ? perWindow * apart.perReply : perWindow;
+  const { count, resetAt } = await store.hit(`${plan ? `${plan}/` : ''}${perWindow}/${windowMs}:${key}${apart ? `:${apart.name}` : ''}`, windowMs);
+  const quota = tell ? { quota: { ...named, limit: max, remaining: Math.max(0, max - count), resetAt } } : {};
+  if (count <= max) return quota;
   const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
-  const minutes = Math.max(1, Math.ceil(retryAfter / 60));
-  const message =
-    typeof options.message === 'function'
-      ? options.message(retryAfter)
-      : options.message ?? `You've reached the message limit. Try again in ${minutes === 1 ? '1 minute' : `${minutes} minutes`}.`;
-  return { message, retryAfter };
+  const message = typeof custom === 'function' ? custom(retryAfter) : custom ?? `You've reached the message limit. Try again in ${waitText(retryAfter)}.`;
+  return { ...quota, blocked: { message, retryAfter } };
 }

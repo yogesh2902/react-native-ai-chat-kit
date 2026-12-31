@@ -21,7 +21,8 @@ import { fontStyle, useChatTheme } from '../theme';
 import { replaceCharts } from '../charts/spec';
 import { toSpeakableText } from '../markdown/plainText';
 import { isNetworkError } from '../adapters/network';
-import { getMessageText, type ChatAttachment, type ChatMessage, type ChatSource, type FilePart, type ReplyReference } from '../types';
+import type { ChatFormAnswers } from '../forms';
+import { getMessageText, type ChatAttachment, type ChatMessage, type ChatQuota, type ChatSource, type FilePart, type ReplyReference } from '../types';
 import { canContinue, toReplyReference, type SendOptions } from '../useChat';
 import { expandCommand, matchCommand, type ChatCommand } from '../commands';
 import { CodeBlockOptionsContext, MarkdownFeaturesContext, type CodeBlockOptions, type ChartOptions, type MarkdownFeatures, type MathOptions } from '../markdown/StreamingMarkdown';
@@ -170,6 +171,25 @@ export type ChatViewProps = ThemeProps & MessageRenderers & {
    * Comes from a `quick-replies` stream event, e.g. the server's `quickReplies` option. Default true.
    */
   quickReplies?: boolean;
+  /**
+   * Show forms the AI adds to a reply (a date, a few choices, a text field…). The answers are sent as the
+   * user's next message. Comes from a `form` stream event, e.g. the server's `forms` option. Default true.
+   */
+  forms?: boolean;
+  /** Called when a form is submitted, with the answers by field name. They are sent either way. */
+  onFormSubmit?: (answers: ChatFormAnswers, message: ChatMessage) => void;
+  /** `quota` from useChat (spread in): what is left of the user's plan. */
+  quota?: ChatQuota;
+  /**
+   * Say how many messages are left, above the input. `true` (default): once 5 or fewer are left;
+   * a number sets another threshold; `false` never.
+   */
+  showQuota?: boolean | number;
+  /**
+   * Open your paywall. With it, a reply stopped by the user's plan shows an upgrade card instead of an error,
+   * and the messages-left line gets an Upgrade link. Gets the stopped message, if that's where it was tapped.
+   */
+  onUpgrade?: (message?: ChatMessage) => void;
   /**
    * Long chats render the newest messages first and load older ones as you scroll up,
    * this many at a time. Default 40. `false` renders every message.
@@ -363,6 +383,11 @@ function ChatViewInner({
   allowContinue = true,
   continueReply,
   quickReplies = true,
+  forms = true,
+  onFormSubmit,
+  quota,
+  showQuota = true,
+  onUpgrade,
   pageSize = 40,
   documentPreview = true,
   documentViewer,
@@ -698,6 +723,20 @@ function ChatViewInner({
     return out;
   }, [messages, quickReplies]);
 
+  // The form in the latest reply; once answered, the answers in the user's message say it all.
+  const openForm = forms && !isStreaming && lastMessage?.role === 'assistant' && lastMessage.form ? lastMessage : undefined;
+  const formDrafts = useRef(new Map<string, ChatFormAnswers>()).current;
+  const submitForm = useCallback(
+    (text: string, answers: ChatFormAnswers) => {
+      if (openForm) onFormSubmit?.(answers, openForm);
+      sendText(text);
+    },
+    [openForm, onFormSubmit, sendText],
+  );
+  const quotaFrom = showQuota === true ? 5 : showQuota === false ? -1 : showQuota;
+  const messagesLeft =
+    quota && quota.remaining !== null && quota.remaining <= quotaFrom && (quota.resetAt === undefined || quota.resetAt > Date.now()) ? quota.remaining : undefined;
+
   const handleContinue = useCallback(() => {
     feedback('send');
     continueReply?.();
@@ -890,6 +929,9 @@ function ChatViewInner({
           onContinue={item.id === continuableId ? handleContinue : undefined}
           onQuickReply={quickReplyState.get(item.id)?.active && !isStreaming ? sendText : undefined}
           quickReplyChosen={quickReplyState.get(item.id)?.chosen}
+          onSubmitForm={item.id === openForm?.id ? submitForm : undefined}
+          formDrafts={formDrafts}
+          onUpgrade={onUpgrade}
         />
       );
     },
@@ -955,6 +997,10 @@ function ChatViewInner({
       handleContinue,
       quickReplyState,
       sendText,
+      openForm,
+      submitForm,
+      formDrafts,
+      onUpgrade,
     ],
   );
 
@@ -1060,6 +1106,16 @@ function ChatViewInner({
           <Text style={[styles.bannerText, { color: theme.colors.background }, fontStyle(theme, 'bold')]}>
             {online ? labels.reconnecting : queuedCount ? labels.offlineQueued(queuedCount) : labels.offline}
           </Text>
+        </View>
+      ) : null}
+      {messagesLeft !== undefined ? (
+        <View style={styles.quota} accessibilityLiveRegion="polite">
+          <Text style={[{ color: theme.colors.textMuted, fontSize: theme.fontSize * 0.8 }, fontStyle(theme)]}>{labels.messagesLeft(messagesLeft)}</Text>
+          {onUpgrade ? (
+            <Pressable accessibilityRole="button" hitSlop={12} onPress={() => onUpgrade()}>
+              <Text style={[{ color: theme.colors.link, fontSize: theme.fontSize * 0.8 }, fontStyle(theme, 'bold')]}>{labels.upgrade}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
       <Composer
@@ -1172,6 +1228,7 @@ const styles = StyleSheet.create({
   },
   dateText: { fontSize: 12, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, overflow: 'hidden' },
   banner: { marginHorizontal: 12, marginBottom: 4, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  quota: { flexDirection: 'row', justifyContent: 'center', gap: 10, paddingVertical: 4 },
   bannerText: { fontSize: 13, textAlign: 'center' },
   suggestions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 20 },
   chip: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },

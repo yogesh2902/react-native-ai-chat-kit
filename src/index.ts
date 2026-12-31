@@ -99,6 +99,13 @@ export { MessageBubble } from './components/MessageBubble';
 export type { MessageBubbleProps } from './components/MessageBubble';
 export { Composer } from './components/Composer';
 export type { ComposerProps } from './components/Composer';
+export { FormCard } from './components/FormCard';
+export type { FormCardProps } from './components/FormCard';
+export { UpgradeCard } from './components/UpgradeCard';
+export type { UpgradeCardProps } from './components/UpgradeCard';
+export { formatAnswers, invalidFields, parseForm } from './forms';
+export type { ChatForm, ChatFormAnswers, ChatFormField, ChatFormFieldType, ChatFormValue } from './forms';
+export { ChatRequestError } from './transports/errors';
 export { ToolCallCard, humanizeToolName } from './components/ToolCallCard';
 export type { ToolCallCardProps } from './components/ToolCallCard';
 export { TypingIndicator } from './components/TypingIndicator';
@@ -160,7 +167,9 @@ export { getMessageText } from './types';
 export type {
   ChatMessage,
   ChatChunk,
+  ChatLimit,
   ChatMemory,
+  ChatQuota,
   FinishReason,
   ChatUsage,
   ChatRole,
