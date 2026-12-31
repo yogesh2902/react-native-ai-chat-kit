@@ -881,6 +881,10 @@ ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=... npm run live-check
 
 Set `ANTHROPIC_MODEL`, `OPENAI_MODEL` or `GEMINI_MODEL` to check other models.
 
+## Author
+
+Made and maintained by [Yogesh Bansal](https://yogeshbuilds.vercel.app), a full-stack and React Native developer.
+
 ## License
 
 MIT
