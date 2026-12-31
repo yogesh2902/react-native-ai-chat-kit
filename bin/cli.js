@@ -14,8 +14,8 @@ const { spawnSync } = require('node:child_process');
 const NAME = 'react-native-ai-chat-kit';
 const PROVIDERS = {
   anthropic: { label: 'Claude (Anthropic)', model: 'claude-sonnet-5-5' },
-  openai: { label: 'OpenAI', model: 'gpt-5-mini' },
-  gemini: { label: 'Google Gemini', model: 'gemini-2.5-flash' },
+  openai: { label: 'OpenAI', model: 'gpt-6.1-terra' },
+  gemini: { label: 'Google Gemini', model: 'gemini-3.5-flash-lite' },
 };
 const SERVERS = {
   expo: 'Expo Router API route, inside this app',

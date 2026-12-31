@@ -18,8 +18,8 @@ const { parseChart } = require('../lib/cjs/charts/spec.js');
 
 const PROVIDERS = [
   { provider: 'anthropic', key: process.env.ANTHROPIC_API_KEY, model: process.env.ANTHROPIC_MODEL ?? 'claude-opus-5-5' },
-  { provider: 'openai', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL ?? 'gpt-5-mini' },
-  { provider: 'gemini', key: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL ?? 'gemini-2.5-flash' },
+  { provider: 'openai', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL ?? 'gpt-6.1-terra' },
+  { provider: 'gemini', key: process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite' },
 ];
 
 const color = (c, s) => (process.stdout.isTTY ? `\x1b[${c}m${s}\x1b[0m` : s);
