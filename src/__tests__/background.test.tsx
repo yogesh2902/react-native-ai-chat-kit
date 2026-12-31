@@ -2,7 +2,7 @@ import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createExpoNotifications } from '../adapters/notifications';
-import { createChatHandler, createExpoPush, createMemoryReplyStore, createPostgresReplyStore, replyTableSql, type BackgroundOptions, type ChatHandlerOptions, type FinishedReply, type ReplyStore } from '../server';
+import { createChatHandler, createExpoPush, createMemoryReplyStore, createPostgresReplyStore, replyTableSql, toNodeHandler, type BackgroundOptions, type ChatHandlerOptions, type FinishedReply, type ReplyStore } from '../server';
 import { createMemoryStore } from '../sessions/store';
 import { useChatSessions, type UseChatSessionsResult } from '../sessions/useChatSessions';
 import { createStreamTransport } from '../transports/stream';
@@ -250,6 +250,32 @@ describe('background replies', () => {
     expect((await ask({ reply: { op: 'resume', id } })).status).toBe(401);
     expect(model.aborted()).toBe(false);
     model.end();
+  });
+
+  it('answer with an error when looking up the user fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const down = () => {
+      throw new Error('session db down');
+    };
+    const ask = (h: (r: Request) => Promise<Response>) =>
+      h(new Request('http://x/', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }], reply: { id: 'c'.repeat(20) } }) }));
+    for (const res of [await ask(setup({ userId: down }).handler), await ask(setup({}, { authorize: down }).handler)]) {
+      expect(res.status).toBe(500);
+      expect(await res.text()).not.toContain('session db');
+    }
+  });
+
+  it('do not trip over a client that leaves while sending', async () => {
+    const node = toNodeHandler(setup().handler);
+    const req = {
+      method: 'POST',
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield '{"mess';
+        throw new Error('aborted');
+      },
+    };
+    await expect(node(req, { on: () => {} } as never)).resolves.toBeUndefined();
   });
 
   it('keep a refusal as an error, and never pick it up as a reply', async () => {

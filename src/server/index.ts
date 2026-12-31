@@ -430,36 +430,46 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
 
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (request.method !== 'POST') return jsonError(405, 'Use POST.', cors);
-
-    if (config.authorize && !(await config.authorize(request))) return jsonError(401, 'Unauthorized.', cors);
-
-    let body: unknown;
     try {
-      body = await request.json();
-    } catch {
-      return jsonError(400, 'Body must be valid JSON.', cors);
+      return await answer(config, request, cors);
+    } catch (e) {
+      // e.g. `authorize` or `userId` threw because the session database is down.
+      console.error('[react-native-ai-chat-kit/server]', e);
+      return jsonError(500, 'Something went wrong. Try again later.', cors);
     }
-    const feedback = (body as Json | null)?.feedback;
-    if (feedback !== undefined) return handleFeedback(config, feedback, request, cors);
-
-    const running = (body as Json | null)?.reply;
-    if (running !== undefined && (body as Json).messages === undefined) return handleReply(config.background, running, request, SSE_HEADERS, cors);
-
-    if ((body as Json | null)?.realtime !== undefined && (body as Json).messages === undefined) return handleRealtime(config, body, request, cors);
-
-    const memories = (body as Json | null)?.memories;
-    if (memories !== undefined && (body as Json).messages === undefined) return handleMemories(config.userMemory, memories, request, cors);
-
-    const title = (body as Json | null)?.title;
-    // Only without `messages`: an app may already send its own `title` field along with a chat.
-    if (title !== undefined && (body as Json).messages === undefined) return handleTitle(config, title, request, cors);
-
-    // A reply that goes on without the app gets an abort signal of its own instead of the connection's.
-    const info = config.background ? readReplyInfo(running) : undefined;
-    const userId = info && (await config.background!.userId(request));
-    if (!info || !userId) return reply(config, body, request, cors);
-    return keepRunning(config.background!, userId, info, cors, (signal) => reply(config, body, withSignal(request, signal), cors));
   };
+}
+
+/** Answer whatever the app asked for: a reply, or one of the smaller requests on the same URL. */
+async function answer(config: ChatHandlerOptions, request: Request, cors: Record<string, string>): Promise<Response> {
+  if (config.authorize && !(await config.authorize(request))) return jsonError(401, 'Unauthorized.', cors);
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonError(400, 'Body must be valid JSON.', cors);
+  }
+  const feedback = (body as Json | null)?.feedback;
+  if (feedback !== undefined) return handleFeedback(config, feedback, request, cors);
+
+  const running = (body as Json | null)?.reply;
+  if (running !== undefined && (body as Json).messages === undefined) return handleReply(config.background, running, request, SSE_HEADERS, cors);
+
+  if ((body as Json | null)?.realtime !== undefined && (body as Json).messages === undefined) return handleRealtime(config, body, request, cors);
+
+  const memories = (body as Json | null)?.memories;
+  if (memories !== undefined && (body as Json).messages === undefined) return handleMemories(config.userMemory, memories, request, cors);
+
+  const title = (body as Json | null)?.title;
+  // Only without `messages`: an app may already send its own `title` field along with a chat.
+  if (title !== undefined && (body as Json).messages === undefined) return handleTitle(config, title, request, cors);
+
+  // A reply that goes on without the app gets an abort signal of its own instead of the connection's.
+  const info = config.background ? readReplyInfo(running) : undefined;
+  const userId = info && (await config.background!.userId(request));
+  if (!info || !userId) return reply(config, body, request, cors);
+  return keepRunning(config.background!, userId, info, cors, (signal) => reply(config, body, withSignal(request, signal), cors));
 }
 
 /** Answer a conversation. */
@@ -1114,7 +1124,11 @@ export function toNodeHandler(handler: ChatHandler) {
       } else {
         let text = '';
         const decoder = new TextDecoder();
-        for await (const chunk of req) text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+        try {
+          for await (const chunk of req) text += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+        } catch {
+          return; // the client went away while it was still sending
+        }
         body = text;
       }
     }
