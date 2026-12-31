@@ -131,15 +131,15 @@ const sharedStore = createMemoryRateLimitStore();
 
 /**
  * Undefined when allowed; otherwise the message and seconds until the window resets.
- * `steps`: for a paused reply being continued. Those don't use up replies, but they are counted
- * apart with room for that many per reply, so one paused reply can't be replayed without end.
+ * `apart`: for requests that don't use up a reply (continuing a paused one, naming a chat). They have
+ * their own count, with room for `perReply` of them per reply, so they can't be sent without end.
  */
-export async function checkRateLimit(options: RateLimitOptions, request: Request, steps?: number): Promise<{ message: string; retryAfter: number } | undefined> {
+export async function checkRateLimit(options: RateLimitOptions, request: Request, apart?: { name: string; perReply: number }): Promise<{ message: string; retryAfter: number } | undefined> {
   const store = options.store ?? sharedStore;
   const windowMs = options.windowMs ?? 60 * 60 * 1000;
   const key = options.key ? await options.key(request) : defaultRateLimitKey(request);
-  const max = steps ? options.max * steps : options.max;
-  const { count, resetAt } = await store.hit(`${options.max}/${windowMs}:${key}${steps ? ':continued' : ''}`, windowMs);
+  const max = apart ? options.max * apart.perReply : options.max;
+  const { count, resetAt } = await store.hit(`${options.max}/${windowMs}:${key}${apart ? `:${apart.name}` : ''}`, windowMs);
   if (count <= max) return undefined;
   const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
   const minutes = Math.max(1, Math.ceil(retryAfter / 60));

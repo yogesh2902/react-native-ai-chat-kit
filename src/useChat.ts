@@ -110,7 +110,8 @@ export type UseChatResult = {
   stop: () => void;
   retry: () => void;
   clear: () => void;
-  setMessages: (messages: ChatMessage[]) => void;
+  /** Replace the conversation. Pass a function to decide from the very latest messages, like React's setState. */
+  setMessages: (messages: ChatMessage[] | ((current: ChatMessage[]) => ChatMessage[])) => void;
   /**
    * Save a thumbs up/down on an assistant reply (`null` clears it), with an optional reason.
    * Kept with the message, so chat history keeps it too.
@@ -725,7 +726,13 @@ export function useChat(options: UseChatOptions): UseChatResult {
     setStatus('idle');
   }, [commit]);
 
-  const setMessages = useCallback((next: ChatMessage[]) => commit(next), [commit]);
+  const setMessages = useCallback(
+    (next: ChatMessage[] | ((current: ChatMessage[]) => ChatMessage[])) => {
+      const list = typeof next === 'function' ? next(messagesRef.current) : next;
+      if (list !== messagesRef.current) commit(list);
+    },
+    [commit],
+  );
 
   useEffect(() => {
     mountedRef.current = true;

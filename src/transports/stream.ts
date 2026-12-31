@@ -1,3 +1,4 @@
+import { prepareConversation } from '../memory';
 import type { ToolDefinition } from '../providers';
 import type { ChatChunk, ChatMessage, ChatTransport } from '../types';
 import { createAsyncQueue } from './asyncQueue';
@@ -98,6 +99,7 @@ export type StreamTransportOptions = {
   /**
    * Build the request body. Defaults to `{ messages: [{ role, content }], model?, tools? }`,
    * where `model` is the one picked in the model picker and `tools` describes the app's own tools (if any).
+   * In long chats, once the server has summarized the older messages: `{ memory: { summary }, messages }`, with only the newer ones.
    */
   body?: (messages: ChatMessage[], request: StreamRequestInfo) => unknown;
   /**
@@ -116,19 +118,17 @@ export type StreamTransportOptions = {
  */
 export function createStreamTransport(options: StreamTransportOptions): ChatTransport {
   const { method = 'POST', format = 'sse', parser = parseAuto } = options;
-  const buildBody =
-    options.body ??
-    ((messages: ChatMessage[], request: StreamRequestInfo) => ({
-      messages: toSimpleMessages(messages),
-      ...(request.model ? { model: request.model } : {}),
-      ...(request.tools?.length ? { tools: request.tools } : {}),
-    }));
 
   return async function* streamTransport({ messages, signal, model, tools }) {
     const url = typeof options.url === 'function' ? options.url({ model, tools }) : options.url;
     const headers =
       typeof options.headers === 'function' ? await options.headers() : options.headers ?? {};
     if (signal.aborted) return;
+
+    const conversation = options.body ? undefined : prepareConversation(messages);
+    const body = options.body
+      ? options.body(messages, { model, tools })
+      : { ...conversation!.body, ...(model ? { model } : {}), ...(tools?.length ? { tools } : {}) };
 
     const queue = createAsyncQueue<ChatChunk>();
     const decoder = createSSEDecoder();
@@ -139,7 +139,9 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
     const emit = (events: { event?: string; data: string }[]) => {
       for (const e of events) {
         ending.see(e.data);
-        for (const chunk of parser(e.data, e.event)) queue.push(chunk);
+        for (const chunk of parser(e.data, e.event)) {
+          queue.push(chunk.type === 'memory' ? { ...chunk, memory: conversation?.remember(chunk.summary, chunk.messages) } : chunk);
+        }
       }
     };
 
@@ -190,7 +192,7 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
-    xhr.send(JSON.stringify(buildBody(messages, { model, tools })));
+    xhr.send(JSON.stringify(body));
 
     try {
       yield* queue;

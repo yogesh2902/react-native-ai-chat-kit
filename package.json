@@ -28,7 +28,11 @@
     },
     "./package.json": "./package.json"
   },
+  "bin": {
+    "react-native-ai-chat-kit": "bin/cli.js"
+  },
   "files": [
+    "bin",
     "src",
     "lib",
     "templates",

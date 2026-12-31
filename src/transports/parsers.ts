@@ -108,6 +108,8 @@ export const parseNative: StreamParser = (data) => {
       return obj.usage && typeof obj.usage.inputTokens === 'number' && typeof obj.usage.outputTokens === 'number'
         ? [{ type: 'usage', usage: obj.usage }]
         : [];
+    case 'memory':
+      return str(obj.summary) && Number.isInteger(obj.messages) && obj.messages > 0 ? [{ type: 'memory', summary: obj.summary, messages: obj.messages }] : [];
     case 'reasoning-delta':
       return typeof obj.text === 'string' ? [{ type: 'reasoning-delta', text: obj.text }] : [];
     case 'image':
