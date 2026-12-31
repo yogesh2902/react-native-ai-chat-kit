@@ -1,3 +1,4 @@
+import type { ChatForm } from '../forms';
 import type { ToolDefinition } from '../providers';
 import { getMessageText, type ChatChunk, type ChatMessage, type ChatSource, type ChatTransport, type FinishReason, type ToolCallPart } from '../types';
 
@@ -13,6 +14,8 @@ export type MockStep =
   | { finish: FinishReason }
   /** Answers offered as buttons (quick replies). */
   | { quickReplies: string[] }
+  /** A form under the reply. */
+  | { form: ChatForm }
   | {
       tool: {
         name: string;
@@ -313,6 +316,36 @@ function hotelAnswer(area: string): MockStep[] {
   return [{ text: picks[area] ?? picks.north! }, { text: '\n\nWhen do you want to check in?' }, { quickReplies: ['This weekend', 'Next Friday', 'Pick dates later'] }];
 }
 
+function tableForm(): MockStep[] {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return [
+    { text: 'Lovely! Fill this in and I\'ll find you a table in Goa.' },
+    {
+      form: {
+        title: 'Book a table',
+        submitLabel: 'Find a table',
+        fields: [
+          { name: 'date', label: 'Date', type: 'date', required: true, min: today },
+          { name: 'time', label: 'Time', type: 'time', required: true },
+          { name: 'guests', label: 'Guests', type: 'number', required: true, min: 1, max: 20, value: 2 },
+          { name: 'seating', label: 'Seating', type: 'select', options: ['Beachfront', 'Garden', 'Indoor'] },
+          { name: 'food', label: 'Food preferences', type: 'multiselect', options: ['Vegetarian', 'Vegan', 'Jain', 'Seafood'] },
+          { name: 'notes', label: 'Anything else?', type: 'text', placeholder: 'A birthday, a high chair…' },
+        ],
+      },
+    },
+  ];
+}
+
+function tableAnswer(text: string): MockStep[] {
+  const get = (label: string) => new RegExp(`^${label}: (.+)$`, 'im').exec(text)?.[1];
+  return [
+    { text: `Found one! 🍽️ **Thalassa, Vagator**: a table for ${get('Guests') ?? 2} on ${get('Date')} at ${get('Time')}${get('Seating') ? ` (${get('Seating')!.toLowerCase()})` : ''}. In a real app, the model would book it with one of your tools.` },
+    { suggestions: ["What's the weather in Goa?", 'Find me a hotel'] },
+  ];
+}
+
 const chartBlock = (spec: unknown) => `\`\`\`chart\n${JSON.stringify(spec)}\n\`\`\`\n\n`;
 
 function visitorsChart(): MockStep[] {
@@ -444,6 +477,8 @@ function defaultReply(messages: ChatMessage[], tools: ToolDefinition[] = []): Mo
       ? [{ text: STORY_END }, { finish: 'stop' }, { suggestions: ['Write another story', 'Plan a trip to Goa'] }]
       : [{ text: ' …and that is the rest of the answer.' }, { finish: 'stop' }];
   }
+  if (/^date: .+\ntime: /.test(text)) return tableAnswer(getMessageText(last!));
+  if (/\b(table|restaurant|dinner)\b/.test(text)) return tableForm();
   const has = (name: string) => tools.some((t) => t.name === name);
   const mode = /\b(dark|light) (mode|theme)\b/.exec(text)?.[1] as 'dark' | 'light' | undefined;
   if (mode) return has('set_appearance') ? appearanceReply(mode) : missingTool('set_appearance');
@@ -532,6 +567,8 @@ export function createMockTransport(options: MockTransportOptions = {}): ChatTra
         for (const source of step.sources) yield { type: 'source', source };
       } else if ('quickReplies' in step) {
         yield { type: 'quick-replies', replies: step.quickReplies };
+      } else if ('form' in step) {
+        yield { type: 'form', form: step.form };
       } else if ('finish' in step) {
         yield { type: 'finish', reason: step.finish };
       } else if ('image' in step) {

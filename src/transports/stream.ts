@@ -4,6 +4,7 @@ import type { ChatChunk, ChatMessage, ChatTransport } from '../types';
 import { createAsyncQueue } from './asyncQueue';
 import { createSSEDecoder, parseAuto, type StreamParser } from './parsers';
 import { createEndingWatch } from './ending';
+import { ChatRequestError, readLimit, readQuota } from './errors';
 
 export type SimpleAttachment = { mimeType: string; data: string; name?: string };
 /** A tool call in an assistant message, with the user's decision for tools that needed approval. */
@@ -69,6 +70,8 @@ export function toSimpleMessages(messages: ChatMessage[]): SimpleMessage[] {
         else texts.push(`[Attached file "${part.name}" (${part.mimeType}) could not be read.]`);
       }
     }
+    // The answers come back as the user's next message; this is what they answer.
+    if (m.form) texts.push(`\n[Showed a form${m.form.title ? ` "${m.form.title}"` : ''} asking for: ${m.form.fields.map((f) => f.label).join(', ')}]`);
     // Put documents before the user's own words, which reads best for models.
     const docs = texts.filter((t) => t.startsWith('<document') || t.startsWith('[A'));
     const words = texts.filter((t) => !docs.includes(t));
@@ -166,15 +169,22 @@ export function createStreamTransport(options: StreamTransportOptions): ChatTran
         const raw = xhr.responseText ?? '';
         // The server's own message (e.g. a rate limit) reads better than the raw response.
         let message: string | undefined;
+        let parsed: any;
         try {
-          const parsed = JSON.parse(raw);
+          parsed = JSON.parse(raw);
           const error = parsed?.error;
           message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : undefined;
         } catch {
           /* not JSON */
         }
         const detail = raw.slice(0, 300);
-        queue.fail(new Error(message ?? `Request failed (${xhr.status})${detail ? `: ${detail}` : ''}`));
+        queue.fail(
+          new ChatRequestError(message ?? `Request failed (${xhr.status})${detail ? `: ${detail}` : ''}`, {
+            status: xhr.status,
+            limit: readLimit(parsed?.limit),
+            quota: readQuota(parsed?.quota),
+          }),
+        );
         return;
       }
       readNew();

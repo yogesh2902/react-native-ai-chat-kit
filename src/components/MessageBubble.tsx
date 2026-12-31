@@ -10,6 +10,10 @@ import { FadeIn, usePressScale } from './animations';
 import { ReasoningBlock } from './ReasoningBlock';
 import { SourceList } from './SourceList';
 import type { ChatSource, FilePart } from '../types';
+import { readableOn } from './contrast';
+import { FormCard } from './FormCard';
+import { UpgradeCard } from './UpgradeCard';
+import type { ChatFormAnswers } from '../forms';
 import { ToolCallCard } from './ToolCallCard';
 import { TypingIndicator } from './TypingIndicator';
 
@@ -77,6 +81,12 @@ export type MessageBubbleProps = MessageRenderers & {
   onQuickReply?: (text: string) => void;
   /** The quick reply the user already picked, shown highlighted. */
   quickReplyChosen?: string;
+  /** The form in this reply can be filled in (it's the latest message). Gets the answers as text. */
+  onSubmitForm?: (text: string, answers: ChatFormAnswers) => void;
+  /** Keeps half-filled forms while the message is scrolled away. */
+  formDrafts?: Map<string, ChatFormAnswers>;
+  /** Shows an upgrade card when the user's plan is why the reply failed. */
+  onUpgrade?: (message: ChatMessage) => void;
   /** Mirror the swipe direction for right-to-left layouts. */
   rtl?: boolean;
   /** Briefly tint the message (after jumping to it from a quote). */
@@ -128,6 +138,9 @@ function MessageBubbleImpl({
   onContinue,
   onQuickReply,
   quickReplyChosen,
+  onSubmitForm,
+  formDrafts,
+  onUpgrade,
 }: MessageBubbleProps) {
   const theme = useChatTheme();
   const labels = useChatLabels();
@@ -151,6 +164,7 @@ function MessageBubbleImpl({
     return -1;
   })();
   const avatar = renderAvatar?.(message);
+  const upgradable = message.status === 'error' && !!message.limit && !!onUpgrade;
 
   return (
     <FadeIn animate={animateIn} distance={isUser ? 6 : 10}>
@@ -334,7 +348,7 @@ function MessageBubbleImpl({
 
           {waiting ? (renderTypingIndicator ? renderTypingIndicator() : <TypingIndicator variant={typingIndicator} />) : null}
 
-          {message.status === 'error' ? (
+          {message.status === 'error' && !upgradable ? (
             <View style={styles.errorRow}>
               <Text style={[{ color: theme.colors.danger, fontSize: theme.fontSize * 0.85, flexShrink: 1 }, fontStyle(theme)]}>
                 {message.error ?? labels.errorFallback}
@@ -346,6 +360,8 @@ function MessageBubbleImpl({
             <Text style={[{ color: theme.colors.textMuted, fontSize: theme.fontSize * 0.8, marginTop: 6 }, fontStyle(theme)]}>{labels.stopped}</Text>
           ) : null}
         </Pressable>
+
+        {upgradable ? <UpgradeCard limit={message.limit!} message={message.error} onUpgrade={() => onUpgrade(message)} /> : null}
 
         {!isUser && showSources && message.sources?.length ? <SourceList sources={message.sources} onSourcePress={onSourcePress} /> : null}
 
@@ -491,6 +507,20 @@ function MessageBubbleImpl({
               );
             })}
           </View>
+        ) : null}
+
+        {!isUser && !streaming && message.form && onSubmitForm ? (
+          <FadeIn delay={60} distance={6}>
+            <FormCard
+              form={message.form}
+              draft={formDrafts?.get(message.id)}
+              onDraft={(answers) => formDrafts?.set(message.id, answers)}
+              onSubmit={(text, answers) => {
+                formDrafts?.delete(message.id);
+                onSubmitForm(text, answers);
+              }}
+            />
+          </FadeIn>
         ) : null}
 
         {!isUser && !streaming && onContinue ? (
@@ -730,18 +760,6 @@ function SuggestionChip({ text, onPress, trailing = ' ›' }: { text: string; on
       </Pressable>
     </Animated.View>
   );
-}
-
-/** Black or white text, whichever reads better on a #RRGGBB background. */
-function readableOn(hex: string): string {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return '#FFFFFF';
-  const n = parseInt(m[1]!, 16);
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
-    const v = c / 255;
-    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  }) as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? '#111418' : '#FFFFFF';
 }
 
 export const MessageBubble = memo(MessageBubbleImpl);

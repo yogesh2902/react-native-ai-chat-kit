@@ -1,3 +1,4 @@
+import type { ChatForm } from './forms';
 import type { ToolDefinition } from './providers';
 
 export type ChatRole = 'user' | 'assistant' | 'system';
@@ -88,6 +89,7 @@ export type MessageVersion = {
   ratingReason?: string;
   suggestions?: string[];
   quickReplies?: string[];
+  form?: ChatForm;
   sources?: ChatSource[];
   model?: string;
 };
@@ -145,6 +147,10 @@ export type ChatMessage = {
   suggestions?: string[];
   /** Answers offered as buttons for a question in the reply (quick replies). Tapping one sends it. */
   quickReplies?: string[];
+  /** A form shown under the reply. Submitting it sends the answers as the user's next message. */
+  form?: ChatForm;
+  /** Failed replies: the user's plan was the reason, so an upgrade would help. */
+  limit?: ChatLimit;
   /** Pages or documents the reply cites. */
   sources?: ChatSource[];
   /** Other answers to the same question (from Regenerate). The current one lives in the message itself. */
@@ -177,6 +183,19 @@ export type ChatMemory = {
   /** Fingerprint of the covered messages: if one changes, the summary is no longer used. */
   key: string;
 };
+
+/** What is left of the user's plan. `null`: unlimited. */
+export type ChatQuota = {
+  /** The plan's name on your server, e.g. 'free'. */
+  plan?: string;
+  limit: number | null;
+  remaining: number | null;
+  /** When the count starts again (ms since epoch). */
+  resetAt?: number;
+};
+
+/** Why the plan stopped a reply: its messages are used up, or it doesn't include the picked model. */
+export type ChatLimit = 'messages' | 'model';
 
 /** Tokens a reply used (summed over every model call it took). */
 export type ChatUsage = {
@@ -233,6 +252,10 @@ export type ChatChunk =
   | { type: 'memory'; summary: string; messages: number; memory?: ChatMemory }
   /** Answers to offer as buttons (quick replies), e.g. ['Window', 'Aisle']. */
   | { type: 'quick-replies'; replies: string[] }
+  /** A form to show under the reply. */
+  | { type: 'form'; form: ChatForm }
+  /** What is left of the user's plan. `useChat` keeps it as `quota`. */
+  | { type: 'quota'; quota: ChatQuota }
   | { type: 'error'; message: string };
 
 export type TransportRequest = {

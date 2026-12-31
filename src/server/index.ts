@@ -21,7 +21,8 @@ import {
 } from '../providers';
 import { createSSEDecoder } from '../transports/parsers';
 import type { ChatChunk } from '../types';
-import type { ChatUsage } from '../types';
+import type { ChatQuota, ChatUsage } from '../types';
+import { FORM_FIELD_TYPES, parseForm } from '../forms';
 import { modelChain, startReply, type FallbackModel } from './fallbacks';
 import { corsHeaders, json, jsonError } from './http';
 import { loadMcpTools, type McpServerConfig } from './mcp';
@@ -29,7 +30,7 @@ import { memoryMessage, splitPoint, summarize, type MemoryOptions } from './memo
 import { signResumeState, verifyResumeToken, type ResumeState } from './resume';
 import { readTitleRequest, writeTitle } from './titles';
 import { appToolOutput, createTurnCollector, DECLINED, toolResultTurns, type ToolCallRequest, type ToolOutput } from './turns';
-import { addUsage, checkRateLimit, createUsageMeter, type RateLimitOptions } from './usage';
+import { addUsage, checkRateLimit, createUsageMeter, limitsFor, type RateLimitOptions } from './usage';
 
 export { loadMcpTools, resetMcpCache } from './mcp';
 export type { McpServerConfig } from './mcp';
@@ -38,7 +39,7 @@ export type { MemoryOptions } from './memory';
 export { createMemorySyncStorage, createPostgresSyncStorage, createSyncHandler, syncTableSql } from './sync';
 export type { PostgresSyncOptions, SyncEntry, SyncHandlerOptions, SyncRecord, SyncStorage } from './sync';
 export { createMemoryRateLimitStore } from './usage';
-export type { RateLimitOptions, RateLimitStore } from './usage';
+export type { PlanLimits, RateLimitOptions, RateLimitStore } from './usage';
 export type { ChatUsage };
 
 /** A rating sent from the app (see `createFeedbackSender`). */
@@ -65,7 +66,68 @@ const quickRepliesTool: ChatTool<{ options: string[] }> = {
     properties: { options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 6 } },
     required: ['options'],
   },
-  execute: () => 'The options are shown to the user as buttons. Wait for their answer.',
+  execute: () => 'Shown.', // never runs: see SHOWN_TOOLS
+};
+
+/** The built-in tool behind `forms`. */
+export const FORM_TOOL = 'show_form';
+
+const formTool: ChatTool = {
+  description:
+    'Show the user a short form when you need several details at once, or a date, a time or a number (a booking, a sign-up, an order). ' +
+    'For one question with a few likely answers, ask in text instead. Ask only for what you need, and never for passwords or card numbers. ' +
+    'Write labels in the language of the chat. Dates are YYYY-MM-DD and times HH:MM. ' +
+    'Say in a few words what the form is for, call this once, then stop and wait: the answers arrive as the next message.',
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      submitLabel: { type: 'string', description: 'Text on the button, e.g. "Book"' },
+      fields: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 12,
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Short id, unique in the form' },
+            label: { type: 'string' },
+            type: { type: 'string', enum: FORM_FIELD_TYPES },
+            options: { type: 'array', items: { type: 'string' }, description: 'For select and multiselect' },
+            required: { type: 'boolean' },
+            placeholder: { type: 'string' },
+          },
+          required: ['name', 'label', 'type'],
+        },
+      },
+    },
+    required: ['fields'],
+  },
+  execute: () => 'Shown.', // never runs: see SHOWN_TOOLS
+};
+
+/** Built-in tools that draw something under the reply instead of running: the event to send, or undefined if the call makes no sense. */
+const SHOWN_TOOLS: Record<string, { enabled: (config: ChatHandlerOptions) => boolean; toChunk: (args: unknown) => ChatChunk | undefined; done: string }> = {
+  [QUICK_REPLIES_TOOL]: {
+    enabled: (config) => !!config.quickReplies,
+    toChunk: (args) => {
+      const options = (args as { options?: unknown } | undefined)?.options;
+      return { type: 'quick-replies', replies: Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string') : [] };
+    },
+    done: 'The options are shown to the user as buttons. Wait for their answer.',
+  },
+  [FORM_TOOL]: {
+    enabled: (config) => !!config.forms,
+    toChunk: (args) => {
+      const form = parseForm(args);
+      return form && { type: 'form', form };
+    },
+    done: 'The form is shown to the user. Wait for their answers.',
+  },
+};
+const shownTool = (name: string, config: ChatHandlerOptions) => {
+  const tool = Object.prototype.hasOwnProperty.call(SHOWN_TOOLS, name) ? SHOWN_TOOLS[name] : undefined;
+  return tool?.enabled(config) ? tool : undefined;
 };
 
 /** What `onUsage` gets after each reply. */
@@ -185,13 +247,18 @@ export type ChatHandlerOptions = ProviderConfig & {
   onUsage?: (usage: UsageReport, request: Request) => void | Promise<void>;
   /** Also send the usage to the app (it lands on `message.usage`). Default false. */
   sendUsage?: boolean;
-  /** Limit replies per user (or per IP) and time window. Over the limit → HTTP 429 with a friendly message. */
+  /** Limit replies per user (or per IP) and time window, with different limits per plan if you like. Over the limit → HTTP 429 with a friendly message. */
   rateLimit?: RateLimitOptions;
   /**
    * Let the model offer answers as buttons when it asks a question with a few likely answers
    * ("Window or aisle?"). Adds a small built-in tool; the app shows the buttons. Default false.
    */
   quickReplies?: boolean;
+  /**
+   * Let the model show a short form when it needs several details (dates, numbers, choices…). Adds a small
+   * built-in tool; the answers come back as the user's next message. Default false.
+   */
+  forms?: boolean;
   /**
    * Thumbs up/down (and the reason) from the app's `createFeedbackSender`, posted to this same endpoint.
    * Without it, feedback requests get a 404.
@@ -371,19 +438,31 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     const earlier = readSummary(body);
     if (earlier && earlier.length > maxChars) return jsonError(413, `The summary is longer than ${maxChars} characters.`, cors);
 
-    // Continuing a paused reply doesn't count as a new reply (it has its own, wider limit).
+    const requested = (body as Json | null)?.model;
+    const model = typeof requested === 'string' && config.models?.includes(requested) ? requested : config.model;
+
+    let quota: ChatQuota | undefined;
     if (config.rateLimit) {
-      const limited = await checkRateLimit(config.rateLimit, request, resuming ? { name: 'continued', perReply: Math.max(1, config.maxSteps ?? 8) } : undefined);
-      if (limited) {
-        return new Response(JSON.stringify({ error: limited.message }), {
-          status: 429,
-          headers: { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfter), ...cors },
-        });
+      try {
+        const limits = await limitsFor(config.rateLimit, request);
+        // Checked before counting, so a refused model doesn't use up a reply.
+        if (limits.models && model !== config.model && !limits.models.includes(model)) {
+          return json(403, { error: "This model isn't included in your plan.", limit: 'model' }, cors);
+        }
+        // Continuing a paused reply doesn't count as a new reply (it has its own, wider limit).
+        const apart = resuming ? { name: 'continued', perReply: Math.max(1, config.maxSteps ?? 8) } : undefined;
+        const result = await checkRateLimit(config.rateLimit, request, apart, limits);
+        quota = result.quota;
+        if (result.blocked) {
+          const { message, retryAfter } = result.blocked;
+          return json(429, { error: message, limit: 'messages', ...(quota ? { quota } : {}) }, { 'Retry-After': String(retryAfter), ...cors });
+        }
+      } catch (e) {
+        console.error('[react-native-ai-chat-kit/server] rate limit failed:', e);
+        return jsonError(500, 'Could not check your message limit. Try again later.', cors);
       }
     }
 
-    const requested = (body as Json | null)?.model;
-    const model = typeof requested === 'string' && config.models?.includes(requested) ? requested : config.model;
     const chain = modelChain<ChatHandlerOptions>({ ...config, model }, config.fallbacks);
 
     const maxMessages = config.maxMessages ?? 100;
@@ -413,9 +492,10 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
     let tools = config.tools;
     if (config.mcpServers?.length) tools = { ...(await loadMcpTools(config.mcpServers, config.fetch ?? fetch)), ...(config.tools ?? {}) };
     if (config.quickReplies) tools = { [QUICK_REPLIES_TOOL]: quickRepliesTool, ...(tools ?? {}) };
+    if (config.forms) tools = { [FORM_TOOL]: formTool, ...(tools ?? {}) };
     const appTools = offered.filter((t) => !Object.prototype.hasOwnProperty.call(tools ?? {}, t.name));
     if (resuming || appTools.length || (tools && Object.keys(tools).length)) {
-      return toolLoopResponse({ chain: chain.map((c) => ({ ...c, tools })), appTools, messages, request, resuming, remember, cors });
+      return toolLoopResponse({ chain: chain.map((c) => ({ ...c, tools })), appTools, messages, request, resuming, remember, quota, cors });
     }
     const reply = await startReply({ chain, messages, fetch: config.fetch, signal: request.signal });
     if ('error' in reply) return jsonError(502, reply.error, cors);
@@ -438,6 +518,7 @@ export function createChatHandler(options: ChatHandlerOptions | (() => ChatHandl
       new TransformStream<Uint8Array, Uint8Array>({
         start(controller) {
           controller.enqueue(STREAM_START);
+          if (quota) controller.enqueue(sse({ type: 'quota', quota }));
         },
         transform(bytes, controller) {
           emit(decoder.push(textDecoder.decode(bytes, { stream: true })), controller);
@@ -492,8 +573,13 @@ async function handleTitle(config: ChatHandlerOptions, raw: unknown, request: Re
   if (!conversation) return jsonError(400, 'A title needs messages like [{ "role": "user", "content": "Hi" }].', cors);
   // Counted apart from replies: naming a chat never uses one up, but can't be called without end either.
   if (config.rateLimit) {
-    const limited = await checkRateLimit(config.rateLimit, request, { name: 'titles', perReply: 1 });
-    if (limited) return jsonError(429, limited.message, { 'Retry-After': String(limited.retryAfter), ...cors });
+    try {
+      const { blocked } = await checkRateLimit(config.rateLimit, request, { name: 'titles', perReply: 1 });
+      if (blocked) return jsonError(429, blocked.message, { 'Retry-After': String(blocked.retryAfter), ...cors });
+    } catch (e) {
+      console.error('[react-native-ai-chat-kit/server] rate limit failed:', e);
+      return jsonError(500, 'Could not check your message limit.', cors);
+    }
   }
   const model = typeof config.titles === 'object' ? config.titles.model : config.model;
   const chain = modelChain({ ...config, model }, config.fallbacks);
@@ -578,9 +664,10 @@ function toolLoopResponse(input: {
   resuming: IncomingMessage | undefined;
   /** A summary of older messages being written, for the app to keep. */
   remember?: Promise<ChatChunk | undefined>;
+  quota?: ChatQuota;
   cors: Record<string, string>;
 }): Response {
-  const { appTools, messages, request, resuming, remember, cors } = input;
+  const { appTools, messages, request, resuming, remember, quota, cors } = input;
   let chain: ChatHandlerOptions[] = input.chain;
   let config = input.chain[0]!;
   const tools = config.tools ?? {};
@@ -605,6 +692,7 @@ function toolLoopResponse(input: {
           /* client went away */
         }
       };
+      if (quota) send({ type: 'quota', quota });
       const context = (toolCallId: string): ToolContext => ({ toolCallId, request, signal: abort.signal });
 
       const run = async (call: ToolCallRequest): Promise<ToolOutput> => {
@@ -692,8 +780,8 @@ function toolLoopResponse(input: {
               collector.push(event.data);
               meter.push(event.data);
               for (const chunk of parse(event.data, event.event)) {
-                // The quick-replies tool becomes buttons, never a tool card.
-                if (config.quickReplies && chunk.type === 'tool-call-start' && chunk.name === QUICK_REPLIES_TOOL) {
+                // Quick replies and forms become buttons and fields, never a tool card.
+                if (chunk.type === 'tool-call-start' && shownTool(chunk.name, config)) {
                   hiddenCalls.add(chunk.id);
                   continue;
                 }
@@ -716,20 +804,22 @@ function toolLoopResponse(input: {
           if (!allCalls.length || abort.signal.aborted) break;
           turns = [...turns, assistant];
 
-          // Quick replies aren't a card: send the buttons, and stop unless other tools were called too.
-          const choices = allCalls.filter((c) => c.name === QUICK_REPLIES_TOOL && config.quickReplies);
+          // Quick replies and forms aren't cards: show them, and stop unless other tools were called too.
+          const choices = allCalls.filter((c) => shownTool(c.name, config));
           const toolCalls = allCalls.filter((c) => !choices.includes(c));
-          for (const call of choices) {
-            const options = (call.args as { options?: unknown } | undefined)?.options;
-            if (Array.isArray(options)) send({ type: 'quick-replies', replies: options.filter((o): o is string => typeof o === 'string') });
-          }
-          if (choices.length && !toolCalls.length) break;
-          const choiceOutputs: ToolOutput[] = choices.map((c) => ({
-            id: c.id,
-            name: c.name,
-            output: quickRepliesTool.execute({ options: [] }, context(c.id)),
-            ...(c.providerId ? { providerId: c.providerId } : {}),
-          }));
+          const choiceOutputs: ToolOutput[] = choices.map((c) => {
+            const { toChunk, done } = shownTool(c.name, config)!;
+            const chunk = toChunk(c.args);
+            if (chunk) send(chunk);
+            return {
+              id: c.id,
+              name: c.name,
+              // A form without a single usable field: let the model try again.
+              ...(chunk ? { output: done } : { output: 'Error: nothing could be shown. Check the fields and try again.', isError: true }),
+              ...(c.providerId ? { providerId: c.providerId } : {}),
+            };
+          });
+          if (choices.length && !toolCalls.length && !choiceOutputs.some((o) => o.isError)) break;
 
           // Show every call on a card, then run the ones that don't need approval.
           const waiting: ToolCallRequest[] = [];
@@ -817,6 +907,7 @@ const KEY_FALLBACK: Record<ProviderName, string> = {
  * - `AI_REASONING` (optional): true | low | medium | high, to stream the model's reasoning
  * - `AI_WEB_SEARCH` (optional): true, to let the model search the web and cite sources
  * - `AI_QUICK_REPLIES` (optional): true, to let the model offer answers as buttons
+ * - `AI_FORMS` (optional): true, to let the model show short forms
  * - `AI_CHARTS` (optional): true, to let the model answer with charts
  * - `AI_APP_TOOLS` (optional): true, or comma-separated names, to let the model use the app's own tools
  * - `AI_PROMPT_CACHING` (optional): false, to turn off Claude prompt caching (on by default)
@@ -843,6 +934,7 @@ export function chatOptionsFromEnv(env: Env): ChatHandlerOptions {
     webSearch: /^(1|true|yes|on)$/i.test(env.AI_WEB_SEARCH ?? '') || undefined,
     promptCaching: /^(0|false|no|off)$/i.test(env.AI_PROMPT_CACHING ?? '') ? false : undefined,
     quickReplies: /^(1|true|yes|on)$/i.test(env.AI_QUICK_REPLIES ?? '') || undefined,
+    forms: /^(1|true|yes|on)$/i.test(env.AI_FORMS ?? '') || undefined,
     charts: /^(1|true|yes|on)$/i.test(env.AI_CHARTS ?? '') || undefined,
     appTools: readAppToolNames(env.AI_APP_TOOLS),
     fallbacks: readFallbacks(env, provider),

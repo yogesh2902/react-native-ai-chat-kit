@@ -54,6 +54,28 @@ export type ChatLabels = {
   suggestionsHint: string;
   /** Screen-reader name of the quick-reply buttons. */
   answerOptions: string;
+  /** Heading of the card shown when the plan's messages are used up. */
+  limitReached: string;
+  /** Heading when the picked model isn't part of the plan. */
+  modelNotIncluded: string;
+  upgrade: string;
+  /** Above the input when few messages are left. */
+  messagesLeft: (count: number) => string;
+
+  // Forms in replies
+  submitForm: string;
+  pickDate: string;
+  previousMonth: string;
+  nextMonth: string;
+  yes: string;
+  no: string;
+  fieldRequired: string;
+  fieldInvalid: string;
+  /** Very short weekday names, Sunday first. */
+  weekdays: string[];
+  /** First column of the calendar: 0 = Sunday, 1 = Monday… */
+  firstWeekday: number;
+
   /** Heading of the sheet that asks why a reply was rated down. */
   whatWentWrong: string;
   /** Reasons offered when a reply is rated down (see `feedbackReasons`). */
@@ -231,6 +253,20 @@ export const defaultLabels: ChatLabels = {
   errorFallback: 'Something went wrong.',
   suggestionsHint: 'Suggested follow-ups',
   answerOptions: 'Answer options',
+  limitReached: "You've reached your plan's limit",
+  modelNotIncluded: "This model isn't in your plan",
+  upgrade: 'Upgrade',
+  messagesLeft: (count) => (count === 0 ? 'No messages left' : count === 1 ? '1 message left' : `${count} messages left`),
+  submitForm: 'Send',
+  pickDate: 'Pick a date',
+  previousMonth: 'Previous month',
+  nextMonth: 'Next month',
+  yes: 'Yes',
+  no: 'No',
+  fieldRequired: 'Please fill this in',
+  fieldInvalid: 'Please check this',
+  weekdays: ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'],
+  firstWeekday: 0,
   whatWentWrong: 'What went wrong?',
   feedbackReasons: ['Not accurate', 'Not helpful', 'Too long', 'Unsafe or offensive', 'Something else'],
   thinking: 'Thinking…',

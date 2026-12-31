@@ -3,6 +3,7 @@ import { applyChunks, settleReasoning, settleToolCalls } from './applyChunk';
 import { isNetworkError } from './adapters/network';
 import { appToolDefinitions, executeAppTool, readyAppCalls, toolText, type AppTools } from './appTools';
 import { toSpeakableText } from './markdown/plainText';
+import { ChatRequestError } from './transports/errors';
 import {
   createAppPresence,
   madeProgress,
@@ -18,6 +19,7 @@ import {
   getMessageText,
   type ChatChunk,
   type ChatMessage,
+  type ChatQuota,
   type ChatStatus,
   type ChatAttachment,
   type ChatTransport,
@@ -132,6 +134,8 @@ export type UseChatResult = {
   selectVersion: (id: string, index: number) => void;
   /** Switch an edited message to another of its wordings, with the conversation that followed it. */
   selectBranch: (id: string, index: number) => void;
+  /** What is left of the user's plan, once the server has said so (`rateLimit.plans`). */
+  quota: ChatQuota | undefined;
   /** The active model (see the `model` option). */
   model: string | undefined;
   /** Switch models. Applies from the next reply. */
@@ -168,6 +172,7 @@ const snapshot = (m: ChatMessage): MessageVersion => ({
   ratingReason: m.ratingReason,
   suggestions: m.suggestions,
   quickReplies: m.quickReplies,
+  form: m.form,
   sources: m.sources,
   model: m.model,
 });
@@ -228,6 +233,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
   const [error, setError] = useState<Error | undefined>();
   const [model, setModelState] = useState<string | undefined>(options.model);
   const modelRef = useRef(model);
+  const [quota, setQuota] = useState<ChatQuota | undefined>();
 
   // The ref is the source of truth so async stream code never sees stale state.
   const messagesRef = useRef(messages);
@@ -333,6 +339,10 @@ export function useChat(options: UseChatOptions): UseChatResult {
           if (!step || step.done || inner.signal.aborted) break;
           const chunk = step.value;
           chunks++;
+          if (chunk.type === 'quota') {
+            if (mountedRef.current) setQuota(chunk.quota);
+            continue;
+          }
           if (chunk.type === 'error') {
             failure = new Error(chunk.message);
             void Promise.resolve(iterator.return?.(undefined)).catch(() => {});
@@ -470,10 +480,12 @@ export function useChat(options: UseChatOptions): UseChatResult {
       flushNow();
       const stopped = signal.aborted;
       if (stopped) failure = undefined;
+      const refused = failure instanceof ChatRequestError ? failure : undefined;
+      if (refused?.quota && mountedRef.current) setQuota(refused.quota);
       updateMessage(assistantId, (m) => {
         const settled = settleReasoning(settleToolCalls(m, failure ? 'error' : 'done'));
         return failure
-          ? { ...settled, status: 'error', error: failure.message }
+          ? { ...settled, status: 'error', error: failure.message, ...(refused?.limit ? { limit: refused.limit } : {}) }
           : { ...settled, status: stopped ? 'stopped' : 'done' };
       });
 
@@ -566,7 +578,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
         const current = m.versionIndex ?? m.versions.length;
         const target = all[index];
         if (!target || index === current) return m;
-        const { rating: _r, ratingReason: _rr, suggestions: _s, quickReplies: _q, sources: _src, error: _e, model: _m, ...base } = m;
+        const { rating: _r, ratingReason: _rr, suggestions: _s, quickReplies: _q, form: _f, sources: _src, error: _e, limit: _l, model: _m, ...base } = m;
         return {
           ...base,
           ...target,
@@ -654,7 +666,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
     const list = messagesRef.current;
     const last = list[list.length - 1];
     if (!last || !canContinue(last)) return;
-    const { error: _error, finishReason: _finish, ...rest } = last;
+    const { error: _error, finishReason: _finish, limit: _limit, ...rest } = last;
     const resumed: ChatMessage = { ...rest, status: 'streaming' };
     commit([...list.slice(0, -1), resumed]);
     // The instruction rides along with this request only; the chat itself doesn't show it.
@@ -761,6 +773,7 @@ export function useChat(options: UseChatOptions): UseChatResult {
     selectVersion,
     selectBranch,
     flushQueue,
+    quota,
     model,
     setModel,
     respondToTool,

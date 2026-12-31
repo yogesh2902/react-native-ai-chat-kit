@@ -94,6 +94,8 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 🔌 **MCP tools**: plug remote MCP servers into the built-in server; their tools work like your own, approvals included.
 - 📊 **Usage and limits**: token counts per reply (`onUsage`) and per-user rate limits on the server.
 - 🔘 **Quick replies**: the AI offers answers as buttons ("Window or aisle?"); one tap answers.
+- 📝 **Forms in replies**: when the AI needs several details, it shows a form with dates, numbers and choices instead of asking one by one.
+- 💎 **Paid plans**: message limits and models per plan, a "3 messages left" line, and an upgrade card that opens your paywall.
 - 🗣️ **Read aloud as it streams**: speech starts at the first sentence, in voice mode and with `autoSpeak`.
 - 💸 **Prompt caching**: the server caches the conversation with Claude, so long chats cost much less.
 - 👎 **Feedback to your server**: thumbs up/down with a reason ("Too long", "Not accurate"…) sent to your backend.
@@ -191,6 +193,7 @@ Copy-paste templates for Next.js, Cloudflare and plain Node, plus an `env.exampl
 | `AI_SYSTEM_PROMPT` | optional: the assistant's instructions |
 | `AI_BASE_URL` | optional: an OpenAI-compatible API |
 | `AI_CHARTS` | optional: `true` lets the model answer with charts |
+| `AI_FORMS` | optional: `true` lets the model ask for several details with a form |
 | `AI_APP_TOOLS` | optional: `true`, or names separated by commas, lets the model use the app's phone tools (see below) |
 | `AI_FALLBACKS` | optional: backup models separated by commas, as `model` or `provider:model` (see below) |
 | `AI_MEMORY` | optional: `true`, or a cheaper model's id, summarizes older messages in long chats (see below) |
@@ -277,6 +280,17 @@ createChatHandler({
 - **Prompt caching** sends Claude a cache marker that moves forward with the conversation, so each follow-up re-reads earlier turns at about a tenth of the price. `onUsage` shows `cachedInputTokens` and `cacheWriteTokens`. Set `promptCaching: false` (or `AI_PROMPT_CACHING=false`) to turn it off.
 - **Feedback** posted by the app's `createFeedbackSender` arrives at the same endpoint; `authorize` still applies. Without `onFeedback`, feedback requests get a 404.
 
+#### Forms in replies
+
+```ts
+createChatHandler({ /* … */ forms: true }); // or AI_FORMS=true
+```
+
+- The model gets a small built-in tool to show a form when it needs several details at once: text, numbers, dates, times, choices and yes/no. The reply ends there, and `ChatView` shows the form.
+- The answers are sent as the user's next message, one `Label: value` per line (dates as `2027-01-15`, times as `19:30`), so any model can read them.
+- The server and the app both check the form and drop fields that make no sense. Treat the answers like anything else a user types: check them again before you book or save something.
+- Your own backend can send forms too: `data: {"type":"form","form":{"title":"Book a table","fields":[{"name":"date","label":"Date","type":"date","required":true}]}}`.
+
 #### Backup models
 
 ```ts
@@ -325,7 +339,39 @@ createChatHandler({
 
 - Over the limit, the server answers HTTP 429 and the app shows the message: "You've reached the message limit. Try again in 3 hours." (or your own `message`).
 - The default store counts in memory, per server instance. On serverless platforms pass a shared `store` (Redis, KV, your database) with one method: `hit(key, windowMs)`.
+- Add `sendQuota: true` to tell the app how many replies are left (`quota` in `useChat`).
 - Usage is summed over every model call in a reply (tool steps included). Continuing after an approval doesn't count as a new reply.
+
+#### Paid plans
+
+Give each plan its own limit and models:
+
+```ts
+createChatHandler({
+  // …
+  model: 'claude-haiku-5-5',
+  models: ['claude-haiku-5-5', 'claude-sonnet-5-5'],
+  rateLimit: {
+    key: (request) => userIdFrom(request),
+    plan: async (request) => (await db.isSubscribed(userIdFrom(request))) ? 'pro' : 'free',
+    plans: {
+      free: { max: 20, windowMs: 24 * 60 * 60 * 1000, models: ['claude-haiku-5-5'] },
+      pro: { max: Infinity },
+    },
+    store, // shared, so limits hold across server instances
+  },
+});
+```
+
+```tsx
+<ChatView {...chat} onUpgrade={() => router.push('/paywall')} />
+```
+
+- In the app, `quota` (`{ plan, limit, remaining, resetAt }`) updates with every reply. From 5 messages left, a line above the input says so (`showQuota` changes or hides it).
+- When the messages are used up (HTTP 429) or the picked model isn't in the plan (HTTP 403), an upgrade card appears instead of an error, and its button calls `onUpgrade`. After upgrading, Retry works right away.
+- Look the plan up on your server (your database, RevenueCat, Stripe…); never trust one the app sends. If the lookup fails or returns an unknown plan, the request is refused rather than let through.
+- This library doesn't take payments. `onUpgrade` opens the paywall you already have.
+- Your own backend can do the same: answer 429 or 403 with `{ "error": "…", "limit": "messages" }` (or `"model"`), and send `data: {"type":"quota","quota":{"limit":20,"remaining":3}}`.
 
 ### Option C: your own backend
 
@@ -877,7 +923,7 @@ Create the store once per signed-in user (`useMemo`), and give the component a `
 | `tools` | `AppTools` | Tools the model can use that run in the app |
 | `backgroundRecovery` | `boolean \| { stallAfterMs }` | Finish replies cut off while the app was in the background (default `true`) |
 
-Returns `{ messages, status, isStreaming, error, send, stop, retry, regenerate, continueReply, selectVersion, selectBranch, respondToTool, flushQueue, clear, setMessages, rateMessage, editMessage, deleteMessage, model, setModel }`.
+Returns `{ messages, status, isStreaming, error, send, stop, retry, regenerate, continueReply, selectVersion, selectBranch, respondToTool, flushQueue, clear, setMessages, rateMessage, editMessage, deleteMessage, quota, model, setModel }`.
 
 `send(text, { attachments, replyTo, command, queue })` also takes attachments from the pickers (see *Images, documents and voice*) and a message to quote.
 
@@ -922,6 +968,8 @@ Spread `useChat()` into it, plus:
 | `pageSize` | Messages rendered at first in long chats; older ones load on scroll |
 | `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` |
 | `quickReplies` | Show answer buttons the AI offers (default `true`) |
+| `forms`, `onFormSubmit` | Show forms the AI adds to a reply (default `true`); get the answers by field name |
+| `quota`, `showQuota`, `onUpgrade` | Messages left in the user's plan; open your paywall from the upgrade card |
 | `autoSpeak` | Read new replies aloud as they stream (with `speech`) |
 | `feedbackReasons` | Ask why after 👎 (`true` or your own reasons) |
 | `charts` | Draw charts in replies (default `true`); `{ colors }` or `{ render }` to customize |
@@ -947,7 +995,7 @@ const myTransport: ChatTransport = async function* ({ messages, signal }) {
 
 ### Building blocks
 
-Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
+Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart`, `FormCard`, `UpgradeCard` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
 
 ```tsx
 <StreamingMarkdown streaming={isStreaming}>{text}</StreamingMarkdown>

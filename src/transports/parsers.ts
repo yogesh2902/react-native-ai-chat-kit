@@ -1,3 +1,5 @@
+import { parseForm } from '../forms';
+import { readQuota } from './errors';
 import type { ChatChunk, ChatSource, FinishReason } from '../types';
 
 /** Turns one SSE event's `data:` payload into zero or more chunks. */
@@ -104,6 +106,14 @@ export const parseNative: StreamParser = (data) => {
       return Array.isArray(obj.replies)
         ? [{ type: 'quick-replies', replies: obj.replies.filter((x: unknown): x is string => typeof x === 'string') }]
         : [];
+    case 'form': {
+      const form = parseForm(obj.form);
+      return form ? [{ type: 'form', form }] : [];
+    }
+    case 'quota': {
+      const quota = readQuota(obj.quota);
+      return quota ? [{ type: 'quota', quota }] : [];
+    }
     case 'usage':
       return obj.usage && typeof obj.usage.inputTokens === 'number' && typeof obj.usage.outputTokens === 'number'
         ? [{ type: 'usage', usage: obj.usage }]
