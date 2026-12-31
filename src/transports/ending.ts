@@ -3,8 +3,8 @@
  * the response simply ended, which would leave half an answer looking finished. Every known format
  * says when it's done, so a stream that closes without saying so was cut.
  */
-export function createEndingWatch() {
-  let announces = false;
+export function createEndingWatch(resuming = false) {
+  let announces = resuming; // it said so at its start
   let ended = false;
   return {
     /** Look at the data of one event, before it's parsed. */

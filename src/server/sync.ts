@@ -8,6 +8,7 @@
  */
 import type { ChatSession, ChatSessionMeta } from '../sessions/store';
 import { SYNC_BATCH, type SyncEntry, type SyncRecord } from '../sessions/syncProtocol';
+import { newId, runner, tableName, type PostgresOptions } from './database';
 import { corsHeaders, json, jsonError } from './http';
 
 export type { SyncEntry, SyncRecord };
@@ -50,11 +51,6 @@ function metaOf(session: ChatSession): ChatSessionMeta {
   return meta;
 }
 
-function newRev(): string {
-  const c = (globalThis as { crypto?: Crypto }).crypto;
-  return c?.randomUUID ? c.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
 /** The endpoint for the app's `createRemoteStore`. */
 export function createSyncHandler(options: SyncHandlerOptions): (request: Request) => Promise<Response> {
   const { storage } = options;
@@ -91,7 +87,7 @@ export function createSyncHandler(options: SyncHandlerOptions): (request: Reques
           const max = options.maxSessions ?? 5000;
           if ((await storage.list(userId)).filter((c) => c.meta).length >= max) return jsonError(403, `You can keep at most ${max} chats.`, cors);
         }
-        const record: SyncRecord = { id: b.session.id, rev: newRev(), session: b.session };
+        const record: SyncRecord = { id: b.session.id, rev: newId(), session: b.session };
         if (await storage.put(userId, record, b.rev)) return json(200, { rev: record.rev }, cors);
         // Another device was faster: hand over its version, so the app can merge and try again.
         return json(409, { chat: await storage.get(userId, record.id) }, cors);
@@ -102,7 +98,7 @@ export function createSyncHandler(options: SyncHandlerOptions): (request: Reques
         for (let attempt = 0; attempt < 5; attempt++) {
           const current = await storage.get(userId, b.id);
           if (!current || !current.session) return json(200, { rev: current?.rev ?? null }, cors);
-          const rev = newRev();
+          const rev = newId();
           if (await storage.put(userId, { id: b.id, rev, session: null }, current.rev)) return json(200, { rev }, cors);
         }
         return jsonError(503, 'The chat is changing too fast. Try again.', cors);
@@ -135,13 +131,8 @@ export function createMemorySyncStorage(): SyncStorage {
   };
 }
 
-type Row = Record<string, unknown>;
-export type PostgresSyncOptions = {
-  /** Run a query, e.g. `(text, values) => pool.query(text, values)`. Works with pg, Neon and anything alike. */
-  query: (text: string, values: unknown[]) => Promise<{ rows: Row[] } | Row[]>;
-  /** Default `chat_sessions`. */
-  table?: string;
-};
+/** `query` runs a query; `table` defaults to `chat_sessions`. */
+export type PostgresSyncOptions = PostgresOptions;
 
 /** The table `createPostgresSyncStorage` uses. Run it once, in a migration. */
 export const syncTableSql = (table = 'chat_sessions') => `CREATE TABLE IF NOT EXISTS ${tableName(table)} (
@@ -153,18 +144,10 @@ export const syncTableSql = (table = 'chat_sessions') => `CREATE TABLE IF NOT EX
   PRIMARY KEY (user_id, id)
 )`;
 
-function tableName(name: string): string {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/.test(name)) throw new Error(`"${name}" is not a valid table name.`);
-  return name;
-}
-
 /** Keeps chats in Postgres. Create the table first with `syncTableSql()`. */
 export function createPostgresSyncStorage(options: PostgresSyncOptions): SyncStorage {
   const table = tableName(options.table ?? 'chat_sessions');
-  const run = async (text: string, values: unknown[]) => {
-    const result = await options.query(text, values);
-    return Array.isArray(result) ? result : result.rows;
-  };
+  const run = runner(options);
   const parse = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : null);
   return {
     async list(userId) {

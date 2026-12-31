@@ -107,6 +107,10 @@ This kit solves them once, with **zero native dependencies**: pure TypeScript, w
 - 🏷️ **AI chat titles**: chats in the history get short names ("Weekend in Goa") after the first reply.
 - 🧠 **Long-chat memory**: older messages are summarized, so the AI still knows what you said 200 messages ago.
 - ☁️ **Chat sync**: the user's chats on all their devices, offline first, through your own server.
+- 🧠 **Memory across chats**: the AI remembers what users tell it about themselves, and they can see and delete it.
+- 📚 **Chat with your documents**: answers from your own help pages and PDFs, with the sources shown.
+- 🔔 **Reply notifications**: long answers finish on the server while the app is closed, then a push notification says they're ready.
+- 🎧 **Realtime voice**: a natural spoken conversation the user can interrupt.
 - 🧪 **Mock transport** for demos, tests and building UI without an API key.
 
 ## Install
@@ -372,6 +376,119 @@ createChatHandler({
 - Look the plan up on your server (your database, RevenueCat, Stripe…); never trust one the app sends. If the lookup fails or returns an unknown plan, the request is refused rather than let through.
 - This library doesn't take payments. `onUpgrade` opens the paywall you already have.
 - Your own backend can do the same: answer 429 or 403 with `{ "error": "…", "limit": "messages" }` (or `"model"`), and send `data: {"type":"quota","quota":{"limit":20,"remaining":3}}`.
+
+#### Memory across chats
+
+The assistant remembers facts about the user ("Is vegetarian", "Lives in Pune") and uses them in every later chat:
+
+```ts
+import { createChatHandler, createPostgresUserMemoryStore } from 'react-native-ai-chat-kit/server';
+
+createChatHandler({
+  // …
+  userMemory: {
+    userId: async (request) => (await getSession(request))?.user.id, // your auth; nothing → no memory
+    store: createPostgresUserMemoryStore({ query: (text, values) => pool.query(text, values) }),
+  },
+});
+```
+
+Create the table once with the SQL from `userMemoryTableSql()`. `createInMemoryUserMemoryStore()` is there for trying it out. In the app, give users a screen to see and delete what is kept:
+
+```tsx
+const memories = createMemoryClient({ url, headers }); // create it once
+<MemoryList client={memories} />
+```
+
+- The model decides what is worth keeping, and saves or deletes a fact when the user asks. "Remembered: …" appears under the reply.
+- Up to 100 facts per user (`max`); then the oldest goes. They are sent with every question, which costs some tokens.
+- Mention it in your privacy policy, and return nothing from `userId` for users who switched memory off.
+
+#### Chat with your documents
+
+Add your documents once, for example in a script you run when they change:
+
+```ts
+import { createDocumentIndex, createEmbedder, createPostgresDocumentStore } from 'react-native-ai-chat-kit/server';
+
+export const index = createDocumentIndex({
+  embedder: createEmbedder({ provider: 'openai', apiKey: process.env.OPENAI_API_KEY! }), // or 'gemini'
+  store: createPostgresDocumentStore({ query: (text, values) => pool.query(text, values) }),
+});
+
+await index.add({ id: 'refunds', title: 'Refund policy', url: 'https://your-app.com/help/refunds', text: markdown });
+```
+
+Then let the assistant search them:
+
+```ts
+createChatHandler({
+  // …
+  documents: { search: index.search, about: 'Help articles about our booking app' },
+});
+```
+
+- Answers carry numbered citations, and the sources open the document's `url`.
+- `documentTableSql()` has the SQL for the table; it needs the `pgvector` extension. Without a `store`, documents live in the server's memory, which is fine for a few that you add at startup. Without an `embedder`, it matches words instead of meaning.
+- **PDFs**: extract the text first, for example with [`unpdf`](https://www.npmjs.com/package/unpdf): `const { text } = await extractText(await getDocumentProxy(bytes), { mergePages: true })`. Scanned pages have no text to extract.
+- **Private documents**: add them with a `scope` (a user or team id), and search with it: `search: async (query, { request }) => index.search(query, { scope: await userIdFrom(request) })`. Without a scope, only documents for everyone are found.
+- Already have a search? `search` can be any function that returns `{ documentId, title, url, text }[]`.
+
+#### Reply notifications
+
+Replies can finish on the server while the app is closed. When the user comes back, the app picks the reply up where it left off; if they don't, they get a push notification.
+
+```ts
+createChatHandler({
+  // …
+  background: {
+    userId: async (request) => (await getSession(request))?.user.id,
+    store: createPostgresReplyStore({ query: (text, values) => pool.query(text, values) }), // table: replyTableSql()
+    notify: createExpoPush(),
+  },
+});
+```
+
+```tsx
+import * as Notifications from 'expo-notifications';
+
+const notifications = createExpoNotifications({ Notifications, projectId });
+const transport = createStreamTransport({ url, headers, background: { getPushToken: notifications.getPushToken } });
+
+// Ask when it makes sense to the user, e.g. from a "Notify me" button:
+await notifications.enable();
+// Open the right chat when a notification is tapped:
+useEffect(() => notifications.onOpen((chatId) => chatId && chat.openSession(chatId)), []);
+```
+
+- Use `background: true` in the app, and leave out `notify`, for replies that survive a closed app without notifications.
+- One long-running server can do without a `store`. **Serverless** platforms need a shared store and `waitUntil` (from `@vercel/functions`, or `ctx.waitUntil` on Cloudflare), and a reply still ends at the platform's time limit.
+- The notification shows the start of the answer, also on the lock screen; `createExpoPush({ preview: false })` keeps it out. Not using Expo push? `notify` can be any function.
+- Stop also ends the reply on the server. Leaving the screen doesn't, so you pay for the whole answer.
+- Push needs a real device and a development build or store app.
+
+#### Realtime voice
+
+A spoken conversation without turns or buttons: the user can talk over the assistant at any time. It uses OpenAI's realtime models, whichever provider answers the text chat.
+
+```ts
+createChatHandler({
+  // …
+  realtime: { apiKey: process.env.OPENAI_API_KEY!, voice: 'marin' },
+});
+```
+
+```tsx
+import { mediaDevices, RTCPeerConnection } from 'react-native-webrtc';
+
+const realtimeVoice = createRealtimeVoice({ url, headers, tools, webrtc: { RTCPeerConnection, mediaDevices } });
+<ChatView {...chat} realtimeVoice={realtimeVoice} />
+```
+
+- iOS and Android need [`react-native-webrtc`](https://github.com/react-native-webrtc/react-native-webrtc), microphone permission and a development build (it isn't in Expo Go). Browsers need nothing extra; leave out `webrtc`.
+- The app talks to OpenAI directly, with a key from your server that works for one minute. Your real key stays on the server.
+- The assistant knows the last part of the chat, and what was said is added to it. It can use your app `tools` (with `appTools` on the server), except ones that need approval. Server tools and documents aren't available in a call.
+- Spoken minutes cost much more than text, and OpenAI bills them to you directly. Each conversation counts as one reply in `rateLimit`, however long it is, so protect the endpoint with `authorize`.
 
 ### Option C: your own backend
 
@@ -795,6 +912,8 @@ useChat({ transport, backgroundRecovery: { stallAfterMs: 12000 } }); // wait lon
 - After three attempts without progress it shows the normal error with Retry. If the connection drops while the app is open, the user sees the error with Retry and Continue right away.
 - **Your own backend:** phones sometimes report a dropped connection as a normal end. OpenAI, Anthropic, Gemini and AI SDK streams say when they're done, so a cut is noticed. If you send this kit's own events, start with `data: {"type":"start"}` and finish with `data: {"type":"end"}` (the ready-made server does).
 
+For replies that finish even while the app stays closed, see *Reply notifications*.
+
 ## Floating chat button
 
 Add a chat to an app you already have. Put this once at the root, next to your navigation:
@@ -922,6 +1041,7 @@ Create the store once per signed-in user (`useMemo`), and give the component a `
 | `continuePrompt` | `string` | The hidden instruction sent when the user taps Continue. |
 | `tools` | `AppTools` | Tools the model can use that run in the app |
 | `backgroundRecovery` | `boolean \| { stallAfterMs }` | Finish replies cut off while the app was in the background (default `true`) |
+| `chatId` | `string \| () => string` | Which chat this is, for notifications (`useChatSessions` sets it) |
 
 Returns `{ messages, status, isStreaming, error, send, stop, retry, regenerate, continueReply, selectVersion, selectBranch, respondToTool, flushQueue, clear, setMessages, rateMessage, editMessage, deleteMessage, quota, model, setModel }`.
 
@@ -964,6 +1084,7 @@ Spread `useChat()` into it, plus:
 | `offlineQueue`, `flushQueue` | Queue messages while offline (with `network`) |
 | `documentPreview`, `documentViewer`, `onFilePress` | Tap files to preview them |
 | `voiceMode` | Hands-free voice conversation (with `voice` + `speech`) |
+| `realtimeVoice`, `setMessages` | Realtime voice conversation (`createRealtimeVoice`), added to the chat |
 | `allowContinue`, `continueReply` | Continue a reply that was cut off |
 | `pageSize` | Messages rendered at first in long chats; older ones load on scroll |
 | `toolRenderers` | Your own component per tool, e.g. `{ get_weather: WeatherCard }` |
@@ -979,7 +1100,7 @@ Spread `useChat()` into it, plus:
 ### Transports
 
 ```ts
-createStreamTransport({ url, headers?, body?, format?: 'sse' | 'text', parser? })
+createStreamTransport({ url, headers?, body?, format?: 'sse' | 'text', parser?, background? })
 createMockTransport({ reply?, tokenDelayMs?, initialDelayMs?, reasoning? })
 ```
 
@@ -995,7 +1116,7 @@ const myTransport: ChatTransport = async function* ({ messages, signal }) {
 
 ### Building blocks
 
-Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart`, `FormCard`, `UpgradeCard` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
+Use the pieces on their own: `StreamingMarkdown`, `MessageBubble`, `Composer`, `ToolCallCard`, `TypingIndicator`, `ReasoningBlock`, `SourceList`, `ModelPicker`, `ImageViewer`, `Chart`, `FormCard`, `UpgradeCard`, `MemoryList`, `RealtimeVoiceMode` and `ChatLauncher`, plus `parseBlocks`, `parseInline`, `highlight`, `texToUnicode` and `exportChat`.
 
 ```tsx
 <StreamingMarkdown streaming={isStreaming}>{text}</StreamingMarkdown>

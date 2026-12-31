@@ -195,12 +195,12 @@ export function VoiceMode({ visible, onClose, voice, speech, send, messages, isS
   );
 }
 
-function lastLines(text: string): string {
+export function lastLines(text: string): string {
   return text.length > 220 ? `…${text.slice(-220)}` : text;
 }
 
 /** A soft orb: breathes while listening, pulses while thinking, ripples while speaking. */
-function Orb({ state, color }: { state: VoiceModeState; color: string }) {
+export function Orb({ state, color }: { state: VoiceModeState; color: string }) {
   const scale = useRef(new Animated.Value(1)).current;
   const ring = useRef(new Animated.Value(0)).current;
   const reduced = useReducedMotion();
@@ -240,7 +240,7 @@ function Orb({ state, color }: { state: VoiceModeState; color: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+export const voiceStyles = StyleSheet.create({
   root: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
   status: { position: 'absolute', top: Platform.OS === 'ios' ? 70 : 40, fontSize: 13, letterSpacing: 1, textTransform: 'uppercase' },
   orbWrap: { marginBottom: 36 },
@@ -252,5 +252,9 @@ const styles = StyleSheet.create({
   error: { textAlign: 'center', marginTop: 8, fontSize: 13 },
   hint: { position: 'absolute', bottom: 130, fontSize: 13, textAlign: 'center' },
   end: { position: 'absolute', bottom: 50, width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
+  buttons: { position: 'absolute', bottom: 50, flexDirection: 'row', gap: 20 },
+  round: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
   endText: { color: '#FFFFFF', fontSize: 22, fontWeight: '800' },
 });
+
+const styles = voiceStyles;

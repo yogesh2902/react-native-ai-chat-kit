@@ -236,7 +236,8 @@ export function Composer({
 
   const commandMatches = suggestCommands(text, commands);
   const regular = fontStyle(theme);
-  const showMic = !!voice && !isStreaming && !listening && text.trim().length === 0 && pending.length === 0;
+  const idle = !isStreaming && !listening && text.trim().length === 0 && pending.length === 0;
+  const showMic = !!voice && idle;
 
   let actionButton: React.ReactNode;
   if (isStreaming && onStop) {
@@ -459,7 +460,7 @@ export function Composer({
             }}
           />
           {accessoryRight}
-          {onVoiceMode && showMic ? (
+          {onVoiceMode && idle ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={labels.voiceMode}

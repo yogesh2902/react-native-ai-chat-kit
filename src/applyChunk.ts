@@ -159,6 +159,12 @@ export function applyChunk(message: ChatMessage, chunk: ChatChunk, now: number =
       const form = parseForm(chunk.form);
       return form ? { ...message, form } : message;
     }
+    case 'reply': {
+      const { reply: _old, ...rest } = message;
+      return chunk.done ? rest : { ...rest, reply: { id: chunk.id, next: chunk.next } };
+    }
+    case 'memory-saved':
+      return { ...message, remembered: [...(message.remembered ?? []).filter((m) => m.id !== chunk.memory.id), chunk.memory] };
     case 'usage':
       return { ...message, usage: chunk.usage };
     case 'memory':

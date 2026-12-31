@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { useChat, type UseChatOptions, type UseChatResult } from '../useChat';
 import { settleReasoning, settleToolCalls } from '../applyChunk';
 import { createAppPresence } from '../recovery';
@@ -74,7 +75,16 @@ function normalize(messages: ChatMessage[], keepAttachmentData: boolean): ChatMe
  */
 export function useChatSessions(options: UseChatSessionsOptions): UseChatSessionsResult {
   const { store, restoreLastSession = false, streamingSaveIntervalMs = 1500 } = options;
-  const chat = useChat(options);
+  /** A new chat gets its id with the first question, so a notification about the reply can name it. */
+  const chatId = () => {
+    if (!activeRef.current) {
+      const id = (optionsRef.current.generateSessionId ?? defaultSessionId)();
+      activeRef.current = { id, createdAt: Date.now() };
+      setActiveSessionId(id);
+    }
+    return activeRef.current.id;
+  };
+  const chat = useChat({ ...options, chatId });
 
   const [sessions, setSessions] = useState<ChatSessionMeta[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
@@ -398,6 +408,14 @@ export function useChatSessions(options: UseChatSessionsOptions): UseChatSession
   useEffect(() => {
     if (!chat.isStreaming) void showLatest();
   }, [chat.messages, chat.isStreaming, showLatest]);
+
+  // The app may be closed for good once it is in the background: save what's there now.
+  useEffect(() => {
+    const subscription = AppState?.addEventListener?.('change', (state) => {
+      if (state === 'background') void flushSave();
+    });
+    return () => subscription?.remove();
+  }, [flushSave]);
 
   // Save on unmount so nothing typed is lost.
   useEffect(() => () => void flushSave(), [flushSave]);

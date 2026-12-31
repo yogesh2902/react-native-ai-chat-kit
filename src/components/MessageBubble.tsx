@@ -361,6 +361,12 @@ function MessageBubbleImpl({
           ) : null}
         </Pressable>
 
+        {!isUser && !streaming && message.remembered?.length ? (
+          <Text style={[styles.timestamp, { color: theme.colors.textMuted, fontSize: theme.fontSize * 0.8 }, fontStyle(theme)]}>
+            {labels.remembered(message.remembered.map((m) => m.text).join(' · '))}
+          </Text>
+        ) : null}
+
         {upgradable ? <UpgradeCard limit={message.limit!} message={message.error} onUpgrade={() => onUpgrade(message)} /> : null}
 
         {!isUser && showSources && message.sources?.length ? <SourceList sources={message.sources} onSourcePress={onSourcePress} /> : null}

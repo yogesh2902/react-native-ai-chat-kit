@@ -16,6 +16,8 @@ export type MockStep =
   | { quickReplies: string[] }
   /** A form under the reply. */
   | { form: ChatForm }
+  /** A fact about the user the assistant keeps ("Remembered: …"). */
+  | { remembered: string }
   | {
       tool: {
         name: string;
@@ -316,6 +318,31 @@ function hotelAnswer(area: string): MockStep[] {
   return [{ text: picks[area] ?? picks.north! }, { text: '\n\nWhen do you want to check in?' }, { quickReplies: ['This weekend', 'Next Friday', 'Pick dates later'] }];
 }
 
+/** "Remember that I'm vegetarian" → saved as a fact. */
+function rememberReply(fact: string): MockStep[] {
+  const text = fact.replace(/^i['’]?m /i, 'Is ').replace(/^i am /i, 'Is ').replace(/^i /i, 'User: I ').replace(/^my /i, 'Their ').replace(/[.!]+$/, '');
+  return [
+    { remembered: text.charAt(0).toUpperCase() + text.slice(1) },
+    { text: "Got it, I'll keep that in mind in every chat. Type **/memories** to see what I know about you, or to delete it." },
+    { suggestions: ['What is your refund policy?', 'Find me a hotel'] },
+  ];
+}
+
+/** Answers from the developer's own documents, with the sources (the server's `documents`). */
+function refundReply(): MockStep[] {
+  return [
+    { tool: { name: 'search_documents', label: 'Searching the documents…', args: { query: 'refund policy' }, durationMs: 1100, result: { found: ['Refund policy', 'Changing a booking'] } } },
+    {
+      sources: [
+        { url: 'https://example.com/help/refunds', title: 'Refund policy', id: '1' },
+        { url: 'https://example.com/help/changes', title: 'Changing a booking', id: '2' },
+      ],
+    },
+    { text: 'You get a **full refund** if you cancel at least 48 hours before check-in [1]. After that, the first night is charged [1]. Changing the dates instead is free, as long as the hotel has a room [2].' },
+    { suggestions: ['Find me a hotel', "Remember that I'm vegetarian"] },
+  ];
+}
+
 function tableForm(): MockStep[] {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -477,6 +504,9 @@ function defaultReply(messages: ChatMessage[], tools: ToolDefinition[] = []): Mo
       ? [{ text: STORY_END }, { finish: 'stop' }, { suggestions: ['Write another story', 'Plan a trip to Goa'] }]
       : [{ text: ' …and that is the rest of the answer.' }, { finish: 'stop' }];
   }
+  const fact = last && /^(?:please )?remember (?:that )?((?:i|my)\b.+)/i.exec(getMessageText(last).trim())?.[1];
+  if (fact) return rememberReply(fact);
+  if (/\b(refunds?|cancellation) (policy|rules)\b/.test(text)) return refundReply();
   if (/^date: .+\ntime: /.test(text)) return tableAnswer(getMessageText(last!));
   if (/\b(table|restaurant|dinner)\b/.test(text)) return tableForm();
   const has = (name: string) => tools.some((t) => t.name === name);
@@ -569,6 +599,8 @@ export function createMockTransport(options: MockTransportOptions = {}): ChatTra
         yield { type: 'quick-replies', replies: step.quickReplies };
       } else if ('form' in step) {
         yield { type: 'form', form: step.form };
+      } else if ('remembered' in step) {
+        yield { type: 'memory-saved', memory: { id: `mock_memory_${Date.now()}_${++toolCounter}`, text: step.remembered, createdAt: Date.now() } };
       } else if ('finish' in step) {
         yield { type: 'finish', reason: step.finish };
       } else if ('image' in step) {

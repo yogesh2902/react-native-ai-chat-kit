@@ -38,6 +38,9 @@ import {
   createStreamTransport,
   createFeedbackSender,
   createTitleGenerator,
+  createMemoryClient,
+  createRealtimeVoice,
+  MemoryList,
   darkTheme,
   lightTheme,
   useChatSessions,
@@ -48,6 +51,10 @@ import {
   type ChatLanguage,
   type ChatMessage,
   type ChatQuota,
+  type MemoryClient,
+  type RealtimeTurn,
+  type RealtimeVoice,
+  type SavedMemory,
   CHAT_LANGUAGES,
   type ChatCommand,
   type ChatModelOption,
@@ -69,6 +76,16 @@ import { WebFrame } from './WebFrame';
 const CHAT_URL = process.env.EXPO_PUBLIC_CHAT_URL;
 // Names new chats after the first reply (needs `titles: true` or AI_TITLES on the server).
 const generateTitle = CHAT_URL ? createTitleGenerator({ url: CHAT_URL }) : undefined;
+
+// What the assistant remembers about the user (needs `userMemory` on the server). The demo keeps it in memory.
+let demoMemories: SavedMemory[] = [];
+const memories: MemoryClient = CHAT_URL
+  ? createMemoryClient({ url: CHAT_URL })
+  : {
+      list: async () => demoMemories,
+      remove: async (id) => void (demoMemories = demoMemories.filter((m) => m.id !== id)),
+      clear: async () => void (demoMemories = []),
+    };
 
 // Conversations are saved on the device, so they survive app restarts.
 const store = createKeyValueStore(AsyncStorage);
@@ -114,6 +131,48 @@ function createDemoSpeechRecognizer(): SpeechRecognizer {
       if (timer) clearInterval(timer);
       timer = null;
       finish = null;
+    },
+  };
+}
+
+// Realtime voice. With a server it runs over WebRTC in the browser; iOS and Android also need `webrtc`
+// from react-native-webrtc and a development build. Without a server the demo plays a scripted conversation.
+const realtimeVoice: RealtimeVoice = CHAT_URL && Platform.OS === 'web' ? createRealtimeVoice({ url: CHAT_URL }) : createDemoRealtimeVoice();
+
+function createDemoRealtimeVoice(): RealtimeVoice {
+  const script = [
+    ['user', "Hey, what's a good beach for sunset?"],
+    ['assistant', 'Try Vagator. The cliffs above the beach look straight at the sunset, and there are cafés right there.'],
+    ['user', 'Is it crowded?'],
+    ['assistant', 'On weekends, yes. Come by five and you will still find a good spot.'],
+  ] as const;
+  return {
+    async start({ onState, onTurns, signal }) {
+      let turns: RealtimeTurn[] = [];
+      let interrupted = false;
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const play = async () => {
+        for (const [i, [role, text]] of script.entries()) {
+          onState(role === 'user' ? 'listening' : 'thinking');
+          await wait(1000);
+          if (signal.aborted) return;
+          if (role === 'assistant') onState('speaking');
+          interrupted = false;
+          const words = text.split(' ');
+          for (let n = 1; n <= words.length && !interrupted; n++) {
+            turns = [...turns.filter((t) => t.id !== String(i)), { id: String(i), role, text: words.slice(0, n).join(' '), done: false }];
+            onTurns(turns);
+            await wait(200);
+            if (signal.aborted) return;
+          }
+          turns = turns.map((t) => ({ ...t, done: true }));
+          onTurns(turns);
+        }
+        onState('listening');
+      };
+      await wait(900);
+      void play();
+      return { interrupt: () => void (interrupted = true), setMuted: () => {}, end: () => {} };
     },
   };
 }
@@ -300,6 +359,9 @@ function Demo() {
   const colors = (scheme === 'dark' ? darkTheme : lightTheme).colors;
   const accent = (p: ChatPalette) => applyPalette(scheme === 'dark' ? darkTheme : lightTheme, p, scheme).colors.accent;
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  // /realtime switches the voice button to a conversation you can interrupt.
+  const [realtime, setRealtime] = useState(false);
   const [look, setLook] = useState<Look>('minimal');
   const branded = look === 'brand';
   const [language, setLanguage] = useState<ChatLanguage>('en');
@@ -339,7 +401,21 @@ function Demo() {
   // /support shows the floating chat button, with its own separate conversation.
   const [showSupport, setShowSupport] = useState(false);
   const support = useChat({ transport });
-  const chat = useChatSessions({ transport, store, tools, generateTitle, restoreLastSession: true, maxAgeDays: 30, model: MODELS[0]!.id });
+  const chat = useChatSessions({
+    transport,
+    store,
+    tools,
+    generateTitle,
+    restoreLastSession: true,
+    maxAgeDays: 30,
+    model: MODELS[0]!.id,
+    // The real server stores what the assistant remembers; the demo does it here.
+    onFinish: (message) => {
+      if (CHAT_URL) return;
+      const known = new Set(demoMemories.map((m) => m.id));
+      demoMemories = [...(message.remembered ?? []).filter((m) => !known.has(m.id)), ...demoMemories];
+    },
+  });
   // Slash commands: type "/" in the composer. Prompt commands are expanded before sending;
   // onRun commands run app code instead.
   const commands = useMemo<ChatCommand[]>(
@@ -359,6 +435,8 @@ function Demo() {
         },
       },
       { name: 'support', icon: '💬', description: 'Show the floating chat button (on/off)', onRun: () => setShowSupport((on) => !on) },
+      { name: 'memories', icon: '🧠', description: 'See and delete what the assistant remembers', onRun: () => setMemoriesOpen(true) },
+      { name: 'realtime', icon: '🎧', description: 'Realtime voice for the voice button (on/off)', onRun: () => setRealtime((on) => !on) },
       { name: 'speak', icon: '🔊', description: 'Read replies aloud as they stream (on/off)', onRun: () => setAutoSpeak((on) => !on) },
     ],
     [chat.newSession, chat.setMessages],
@@ -393,6 +471,7 @@ function Demo() {
         math
         commands={commands}
         voiceMode
+        realtimeVoice={realtime ? realtimeVoice : undefined}
         documentViewer={documentViewer}
         models={MODELS}
         codeBlocks={{ lineNumbers: true, theme: 'auto' }}
@@ -403,7 +482,7 @@ function Demo() {
         onFeedback={feedbackSender}
         feedbackReasons
         autoSpeak={autoSpeak}
-        suggestions={['What can you render?', 'Turn on dark mode', 'Book a table for dinner', 'Draw a sunset over a Goa beach']}
+        suggestions={['What can you render?', 'Turn on dark mode', 'Book a table for dinner', 'What is your refund policy?', "Remember that I'm vegetarian"]}
         onCopyCode={(code) => Clipboard.setStringAsync(code)}
         onCopyMessage={(text) => Clipboard.setStringAsync(text)}
         bottomInset={insets.bottom}
@@ -509,6 +588,21 @@ function Demo() {
           header={
             <View style={[styles.historyTop, { paddingTop: insets.top + 6 }]}>
               <HeaderButton label="✕" color={colors.text} accessibilityLabel="Close history" onPress={() => setHistoryOpen(false)} />
+            </View>
+          }
+          style={{ paddingBottom: insets.bottom }}
+        />
+      </SlideOver>
+
+      <SlideOver visible={memoriesOpen} onClose={() => setMemoriesOpen(false)}>
+        <MemoryList
+          client={memories}
+          colorScheme={scheme}
+          language={language}
+          palette={palette}
+          header={
+            <View style={[styles.historyTop, { paddingTop: insets.top + 6 }]}>
+              <HeaderButton label="✕" color={colors.text} accessibilityLabel="Close memories" onPress={() => setMemoriesOpen(false)} />
             </View>
           }
           style={{ paddingBottom: insets.bottom }}
